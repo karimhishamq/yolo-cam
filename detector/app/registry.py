@@ -18,6 +18,7 @@ from .package import ID_RE, PackageError, validate_manifest
 log = logging.getLogger("detector")
 CUSTOM = "custom"              # WS alias: the newest installed custom model
 PREFIX = "custom:"             # WS selector for one model: "custom:<id>"
+UPDATE_FIELDS = ("key", "release", "rollback_from")   # install.json of models installed by the update client
 FAIL_RETRY_S = 30.0            # a model that failed to load is not retried more often than this
 
 
@@ -55,7 +56,9 @@ class Registry:
             sig = (d / "manifest.json").stat().st_mtime_ns
         except OSError:
             return None
-        return {**man, "installed": inst.get("installed"), "installed_ns": inst.get("installed_ns") or 0, "dir": str(d), "sig": sig}
+        upd = {k: inst.get(k) for k in UPDATE_FIELDS} if inst.get("source") == "update" and isinstance(inst.get("key"), str) else {}
+        return {**man, "installed": inst.get("installed"), "installed_ns": inst.get("installed_ns") or 0, "source": inst.get("source"),
+                **upd, "dir": str(d), "sig": sig}
 
     def list(self) -> list:
         """Valid installs, newest install first (ties: id)."""
@@ -89,7 +92,7 @@ class Registry:
 
 def public(entry) -> dict:
     """What /api/detect/models shows for a custom model (no filesystem paths)."""
-    keep = ("name", "version", "classes", "imgsz", "task", "installed", "created", "base", "metrics")
+    keep = ("name", "version", "classes", "imgsz", "task", "installed", "created", "base", "metrics", "source", "key", "release", "rollback_from")
     return {"id": PREFIX + entry["id"], "kind": "custom", "model_id": entry["id"], **{k: entry.get(k) for k in keep}}
 
 

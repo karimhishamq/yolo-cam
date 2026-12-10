@@ -1,4 +1,5 @@
-/* Train tab: TRAIN step (settings, benchmark, estimate, dataset build, live dashboard) and RESULTS step (models, export) */
+/* Train tab: TRAIN step (settings, benchmark, estimate, dataset build, live dashboard) and RESULTS step (models, export,
+   publish to the update server + Published / Customers admin sections) */
 (function () {
   'use strict';
   var TU = TrainUI, L = TU.L, api = TU.api, h = TU.h, S = TU.S, TC = window.TrainCharts;
@@ -242,9 +243,83 @@
   // ====================== RESULTS step ======================
   var MET = [['mAP50_mask', 'mAP50 (mask)'], ['mAP50_95_mask', 'mAP50-95 (mask)'], ['mAP50_box', 'mAP50 (box)'], ['mAP50_95_box', 'mAP50-95 (box)'], ['precision_mask', 'Precision (mask)'], ['recall_mask', 'Recall (mask)'], ['precision_box', 'Precision (box)'], ['recall_box', 'Recall (box)']];
   function metricVal(m, key) { if (!m) return null; if (m[key] != null) return m[key]; var alt = { mAP50_mask: ['metrics/mAP50(M)'], mAP50_95_mask: ['metrics/mAP50-95(M)'], mAP50_box: ['metrics/mAP50(B)'], mAP50_95_box: ['metrics/mAP50-95(B)'], precision_mask: ['metrics/precision(M)'], recall_mask: ['metrics/recall(M)'], precision_box: ['metrics/precision(B)'], recall_box: ['metrics/recall(B)'] }[key] || []; for (var i = 0; i < alt.length; i++) if (m[alt[i]] != null) return m[alt[i]]; return null; }
+  // ---- publish to the update server (company admin side; detectors poll the server, customers decide to install) ----
+  function publishDlg(m, known) {
+    return new Promise(function (res) {
+      var prev = document.activeElement;
+      var key = h('input', { id: 'pubKey', value: L.modelKey(m.name), maxlength: '40', spellcheck: 'false' });
+      var notes = h('textarea', { id: 'pubNotes', maxlength: '500', rows: '3', placeholder: 'What changed - customers see this next to "Update now"' });
+      var cust = h('input', { id: 'pubCustomers', placeholder: 'empty = all customers' });
+      var e = h('div', { class: 'err', hidden: true });
+      var go = h('button', { class: 'btn pri', id: 'pubGo' }, 'Publish');
+      var done = function (v) { box.remove(); if (prev && prev.focus) prev.focus(); res(v); };
+      go.onclick = async function () {
+        var k = key.value.trim();
+        if (!L.validKey(k)) { e.textContent = 'Key: 1-40 characters a-z, 0-9 and "-" (starting with a letter or digit).'; e.hidden = false; return; }
+        go.disabled = true; TU.put(go, TU.spinner());
+        try { done(await api.publish(m.id, { key: k, notes: notes.value.trim(), customers: L.parseCustomers(cust.value) })); }
+        catch (x) { e.textContent = x.message; e.hidden = false; go.disabled = false; go.textContent = 'Publish'; }
+      };
+      var box = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', onkeydown: function (ev) { if (ev.key === 'Escape') done(null); } },
+        h('div', { class: 'box' }, h('h3', { text: 'Publish "' + m.name + '" to customers' }),
+          h('p', { class: 'small muted', text: 'Uploads the same package as Export to the update server. Detectors see it at their next check and the customer decides whether to install it.' }),
+          h('label', { class: 'field' }, 'Model key (model line - a retrained model with the same key becomes the next release)', key),
+          h('label', { class: 'field' }, 'Release notes (optional, max 500)', notes),
+          h('label', { class: 'field' }, 'Customers (comma separated' + (known && known.length ? '; known: ' + known.join(', ') : '') + ')', cust),
+          e, h('div', { class: 'row' }, h('button', { class: 'btn', onclick: function () { done(null); } }, 'Cancel'), go)));
+      document.body.appendChild(box); key.focus();
+    });
+  }
+  function publishedCard(rel) {
+    var keys = rel.keys || [];
+    var card = h('div', { class: 'card', id: 'publishedCard' }, h('h3', { text: 'Published (update server)' }));
+    if (!keys.length) return TU.put(card, h('p', { class: 'muted', text: 'Nothing published yet. Use "Publish" on a model above.' }));
+    TU.put(card, h('table', { class: 't' }, h('thead', null, h('tr', null, ['Key', 'Release', 'Model', 'Published', 'Customers', 'Notes', ''].map(function (x) { return h('th', { text: x }); }))),
+      h('tbody', null, keys.map(function (k) {
+        return k.releases.map(function (r) {
+          var man = r.manifest || {};
+          return h('tr', { 'data-key': k.key, 'data-release': r.release }, h('td', null, h('b', { text: k.key })),
+            h('td', null, 'r' + r.release + ' ', r.release === k.latest ? h('span', { class: 'pill ok', text: 'latest' }) : null),
+            h('td', { text: (man.name || '') + (man.version ? ' v' + man.version : '') + ' · ' + L.fmtBytes(r.package_bytes) }),
+            h('td', { text: (r.published || '').replace('T', ' ').slice(0, 16) }), h('td', { text: (r.customers || []).length ? r.customers.join(', ') : 'all' }),
+            h('td', { class: 'small', text: r.notes || '' }),
+            h('td', null, h('button', { class: 'btn danger sm', onclick: async function () {
+              if (!(await TU.confirm('Unpublish ' + k.key + ' release ' + r.release + '? Detectors that have not installed it will no longer be offered it (installed copies stay). Customers can no longer switch to it.', 'Unpublish', true))) return;
+              try { await api.unpublish(k.key, r.release); TU.toast('Unpublished ' + k.key + ' release ' + r.release + '.'); TU.render(); } catch (x) { TU.toast(x.message); }
+            } }, 'Unpublish')));
+        });
+      }))));
+    return card;
+  }
+  function customersCard(cl, rel) {
+    var latest = {};
+    (rel && rel.keys || []).forEach(function (k) { latest[k.key] = k.latest; });
+    var rows = cl.clients || [];
+    var card = h('div', { class: 'card', id: 'customersCard' }, h('h3', { text: 'Customers' }),
+      h('p', { class: 'small muted', text: 'Last check-in of each customer detector. A release lower than the latest means the customer has not updated yet or switched back to an older version.' }));
+    if (!rows.length) return TU.put(card, h('p', { class: 'muted', text: 'No customers configured (UPDATE_CLIENT_KEYS on the update server).' }));
+    TU.put(card, h('table', { class: 't' }, h('thead', null, h('tr', null, ['Customer', 'Last check-in', 'Detector version', 'Installed (key + release)', 'IP'].map(function (x) { return h('th', { text: x }); }))),
+      h('tbody', null, rows.map(function (c) {
+        return h('tr', { 'data-customer': c.customer }, h('td', null, h('b', { text: c.customer }), c.configured === false ? h('span', { class: 'pill warn', text: 'key removed' }) : null),
+          h('td', { text: c.last_seen ? c.last_seen.replace('T', ' ').slice(0, 16) : 'never' }), h('td', { text: c.detector_version || '–' }),
+          h('td', { text: L.installedText(c.installed, latest) }), h('td', { class: 'small', text: c.ip || '' }));
+      }))));
+    return card;
+  }
+  async function renderPublishing(box, pub) {
+    box.textContent = '';
+    if (!pub || !pub.enabled) { TU.put(box, h('div', { class: 'card small muted', id: 'publishOff', text: (pub && pub.hint) || 'Publishing to the update server is not available.' })); return null; }
+    var rel = null, cl = null, e1 = null, e2 = null;
+    try { rel = await api.releases(); } catch (x) { e1 = x; }
+    try { cl = await api.clients(); } catch (x) { e2 = x; }
+    box.textContent = '';
+    TU.put(box, rel ? publishedCard(rel) : h('div', { class: 'card bad', text: 'Published releases: ' + e1.message }),
+      cl ? customersCard(cl, rel) : h('div', { class: 'card bad', text: 'Customers: ' + e2.message }));
+    return rel;
+  }
   TU.steps.results = { render: function (root) {
-    var err = TU.errBox(), dead = false, list = h('div'), top = h('div'), sel = S.resultModel || null;
-    TU.put(root, h('div', { class: 'row sp' }, h('div', null, h('h2', { text: 'Results & models' }), h('p', { class: 'muted', text: 'Export a model as a package (model.onnx + manifest.json) and install it on a detector. The trainer never changes a running detector by itself.' }))), err, top, list);
+    var err = TU.errBox(), dead = false, list = h('div'), top = h('div'), pubBox = h('div', { id: 'publishing' }), sel = S.resultModel || null, pub = null, known = [];
+    TU.put(root, h('div', { class: 'row sp' }, h('div', null, h('h2', { text: 'Results & models' }), h('p', { class: 'muted', text: 'Export a model as a package (model.onnx + manifest.json) and install it on a detector, or Publish it to the update server so customer detectors are offered it. The trainer never changes a running detector by itself.' }))), err, top, list, pubBox);
     function metricsCard(m, prev) {
       var rows = MET.filter(function (r) { return metricVal(m.metrics, r[0]) != null; });
       var card = h('div', { class: 'card', id: 'resultCard' }, h('div', { class: 'row sp' }, h('h3', { text: 'Result: ' + m.name }), h('span', { class: 'pill info', text: 'best epoch ' + (m.best_epoch || '?') + ' · ' + L.fmtDur(m.seconds) })));
@@ -260,6 +335,7 @@
     }
     (async function () {
       var r; try { r = await api.models(); } catch (e) { err.show(e); return; }
+      try { pub = await api.publishStatus(); } catch (e) { pub = { enabled: false, hint: 'Publish status unavailable: ' + e.message }; }
       if (dead) return; var ms = r.models || [];
       top.textContent = '';
       TU.put(top, h('details', { class: 'card small', id: 'installHelp' }, h('summary', { text: 'How to use an exported model on a detector' }),
@@ -269,15 +345,21 @@
       var cur = ms.filter(function (m) { return m.id === sel; })[0] || ms[0];
       if (cur) { var idx = ms.indexOf(cur), prev = ms[idx + 1] || null; TU.put(top, metricsCard(cur, prev)); }
       list.textContent = '';
-      if (!ms.length) { TU.put(list, h('div', { class: 'card muted', text: 'No trained models yet.' }), h('button', { class: 'btn pri', onclick: function () { TU.go('objects'); } }, 'Teach an object')); return; }
+      if (!ms.length) { TU.put(list, h('div', { class: 'card muted', text: 'No trained models yet.' }), h('button', { class: 'btn pri', onclick: function () { TU.go('objects'); } }, 'Teach an object')); renderPublishing(pubBox, pub); return; }
       TU.put(list, h('div', { class: 'card' }, h('h3', { text: 'Model versions' }), h('table', { class: 't', id: 'modelsTbl' },
         h('thead', null, h('tr', null, ['Name', 'Created', 'mAP50 (mask)', 'Size', 'Input', 'Classes', ''].map(function (x) { return h('th', { text: x }); }))),
         h('tbody', null, ms.map(function (m) {
           var map = metricVal(m.metrics, 'mAP50_mask'); if (map == null) map = metricVal(m.metrics, 'mAP50_box');
           return h('tr', { 'data-mid': m.id }, h('td', null, h('b', { text: m.name })), h('td', { text: (m.created || '').replace('T', ' ').slice(0, 16) }), h('td', { text: f2(map) }), h('td', { text: L.fmtBytes(m.onnx_bytes) }), h('td', { text: m.imgsz + ' px' }), h('td', { text: (m.classes || []).join(', ') }),
             h('td', null, h('div', { class: 'row' }, h('a', { class: 'btn pri sm exp', href: api.exportUrl(m.id), download: '', title: 'Download the model package (.zip) to install on a detector', onclick: function () { TU.toast('Exporting "' + m.name + '"… the download starts in a moment.'); } }, 'Export'),
+              h('button', { class: 'btn sm pub', disabled: !(pub && pub.enabled), title: pub && pub.enabled ? 'Publish this model to the update server (customers are offered it)' : (pub && pub.hint) || '', onclick: async function () {
+                var rel = await publishDlg(m, known);
+                if (rel) { TU.toast('Published "' + m.name + '" as ' + rel.key + ' release ' + rel.release + '.' + (rel.warnings && rel.warnings.length ? ' ' + rel.warnings.join(' ') : ''), 7000); if (!dead) renderPublishing(pubBox, pub); }
+              } }, 'Publish'),
               h('button', { class: 'btn danger sm', onclick: async function () { if (await TU.confirm('Delete model "' + m.name + '"?', 'Delete', true)) { try { await api.deleteModel(m.id); if (S.resultModel === m.id) S.resultModel = null; TU.render(); } catch (e) { err.show(e); } } } }, 'Delete'))));
         })))));
+      var rel = await renderPublishing(pubBox, pub);
+      if (rel) known = rel.customers || [];
     })();
     return function () { dead = true; };
   } };

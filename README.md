@@ -3,18 +3,27 @@
 Browser webcam -> YOLO26 object detection (CPU, ONNX Runtime) with boxes + names drawn on an overlay canvas.
 
 ## Modules
-Two independent modules, each with its own API, UI, image and data volume. There is **no runtime connection** between them: the only contract is an exported **model package** (zip: `model.onnx` + `manifest.json`). Details: [docs/architecture.md](docs/architecture.md).
+Three independent modules, each with its own API, image and data volume. Trainer and detector have **no runtime connection**: the only contract is an exported **model package** (zip: `model.onnx` + `manifest.json`). The update server carries packages from the company to customers (trainer publishes, detectors poll). Details: [docs/architecture.md](docs/architecture.md).
 
 | Module | What | UI | API | Port (127.0.0.1 only) |
 |---|---|---|---|---|
-| **detector** (`detector/`) | onnxruntime CPU inference, COCO Fast/Accurate + installed custom models. The only thing customers receive. | `/detect/` | `/api/detect/{ws,models,info,health}` (+ temporary `models/import`, `DELETE models/{id}`) | `DETECT_PORT` |
-| **trainer** (`trainer/`) | record, label (SAM2), train YOLO26-seg on CPU, **export** model packages. Company only. | `/train/` | `/api/train/*` | `TRAIN_PORT` |
+| **detector** (`detector/`) | onnxruntime CPU inference, COCO Fast/Accurate + installed custom models. The only thing customers receive. | `/detect/` | `/api/detect/{ws,models,info,health,updates}` (+ temporary `models/import`, `DELETE models/{id}`) | `DETECT_PORT` |
+| **trainer** (`trainer/`) | record, label (SAM2), train YOLO26-seg on CPU, **export** / **publish** model packages; admin views of published releases and customers. Company only. | `/train/` | `/api/train/*` | `TRAIN_PORT` |
+| **update server** (`update-server/`) | stores published releases per model key, answers detector check-ins ("anything new for me?"), serves packages. Company only; later on the internet behind HTTPS. | none (API only) | `/api/updates/*` | `UPDATE_PORT` |
 
 ## Run / stop
 - Customer (detector only): Windows `.\up.ps1`, Linux `./up.sh` -> prints `http://localhost:<DETECT_PORT>/detect/`.
-- Company (trainer + detector): `.\up.ps1 -Company` / `./up.sh company`.
-- Stop: `.\down.ps1` / `./down.sh` (stops all profiles; volumes `detector-data` / `trainer-data` are kept).
-- The scripts pick random free ports and write them to `.env` (other `.env` settings are kept). Plain compose: `docker compose up -d --build` (detector, port 18081) or `docker compose --profile company up -d --build` (also trainer 18082).
+- Company (trainer + update server + a test detector): `.\up.ps1 -Company` / `./up.sh company`. On first run this generates the update keys into `.env` (`UPDATE_PUBLISH_KEY`, `UPDATE_CLIENT_KEY`, `UPDATE_CLIENT_KEYS=company-test:<key>`) and points the test detector at `http://update-server:8900`; later runs keep them.
+- Stop: `.\down.ps1` / `./down.sh` (stops all profiles; volumes `detector-data` / `trainer-data` / `update-data` are kept).
+- The scripts pick random free ports and write them to `.env` (other `.env` settings are kept). Plain compose: `docker compose up -d --build` (detector, port 18081) or `docker compose --profile company up -d --build` (also trainer 18082, update server 18083). All settings: [.env.example](.env.example).
+
+## Model updates (publish -> "Update available" -> "Update now")
+1. Trainer, Results: **Publish** on a model. Pick the **model key** (the model line, default = slug of the name, e.g. `pen-mouse`; publish a retrained model under the same key and it becomes the next release), optional notes and customers (empty = all).
+2. Each detector with `UPDATE_SERVER_URL` + `UPDATE_CLIENT_KEY` checks the update server at startup and every `check_interval_s` (default 6 h). New models / newer releases appear as a banner in the Detect UI.
+3. The customer presses **Update now**: the detector downloads the package, verifies its checksum, installs it with the normal validated installer and only then removes the older release of that key. **Versions** lets the customer switch to any other published release (older = rollback); this needs the update server to be reachable.
+- Updates are optional and never automatic. Manually imported models are never touched. Detectors only make outgoing requests; trainer and detector never talk to each other.
+- Trainer, Results also shows **Published** (unpublish) and **Customers** (last check-in, detector version, installed releases).
+- Customer detector: set `UPDATE_SERVER_URL` (the company's HTTPS URL, later) and the customer's `UPDATE_CLIENT_KEY` in `.env`; add `customer:key` to `UPDATE_CLIENT_KEYS` on the update server.
 - First build downloads torch/ultralytics (export stage, not shipped in the detector) and takes a while.
 
 ## Detector
@@ -24,7 +33,7 @@ Two independent modules, each with its own API, UI, image and data volume. There
 - Custom models live in the detector's own volume (`DETECTOR_DATA`, default `/data`): `/data/models/<id>/{model.onnx,manifest.json,install.json}`. Several can be installed; each connection picks one.
 - Installing a model package:
   - Support CLI (always available): `docker exec -i yolo-cam-detector python -m app.install_model - < package.zip` (also `--list`, `--remove <id>`, `--replace`).
-  - **Temporary** Detect UI button "Import model" / `POST /api/detect/models/import` (raw zip body or multipart field `file`, max 200 MB) and a "Remove" control / `DELETE /api/detect/models/{id}` (built-in COCO models cannot be removed). Same validation + atomic install code as the CLI. Controlled by env **`DETECTOR_ALLOW_IMPORT`** (default `1`; `0` -> both endpoints return 403 and the UI hides the controls). It exists until the remote update service arrives; customer builds can switch it off.
+  - **Temporary** Detect UI button "Import model" / `POST /api/detect/models/import` (raw zip body or multipart field `file`, max 200 MB) and a "Remove" control / `DELETE /api/detect/models/{id}` (built-in COCO models cannot be removed). Same validation + atomic install code as the CLI. Controlled by env **`DETECTOR_ALLOW_IMPORT`** (default `1`; `0` -> both endpoints return 403 and the UI hides the controls). Remote model updates (above) are the official path; customer builds can switch the import off.
   - **There is no authentication yet**: anyone who can reach the detector port can import or remove models. Keep the port published on 127.0.0.1 / trusted networks only.
 - Read-only root FS, tmpfs `/tmp`, `cap_drop: ALL`, no-new-privileges, non-root (uid 10001), mem limit 2g, healthcheck on `/api/detect/health`.
 
@@ -39,6 +48,7 @@ Change `FAST_WEIGHTS` / `ACCURATE_WEIGHTS` build args in `detector/Dockerfile` (
 ## Tests
 - Detector: `docker build --target test ./detector` (pytest: inference, server/WS, registry, installer, import). Locally: `cd detector && python -m pytest tests` with `requirements.txt` + `requirements-dev.txt`.
 - Trainer: `docker build --target test ./trainer` (pytest, no torch needed).
+- Update server: `docker build --target test ./update-server`. Locally: `cd update-server && python -m pytest tests` with `requirements.txt` + `requirements-dev.txt`.
 - JS (node, no npm): `node --test detector/tests/web/tracker.test.js detector/tests/web/detectlib.test.js trainer/tests/web/trainlib.test.js`.
 - E2E/benchmark: `python tests/e2e.py <DETECT_PORT>` (needs `websockets`).
 

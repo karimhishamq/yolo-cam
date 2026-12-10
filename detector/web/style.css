@@ -14,3 +14,10 @@ video.mirror,canvas.mirror{transform:scaleX(-1)}
 button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #2f7df6;outline-offset:2px}
 .toast.err{background:#8a1c0f}
 #modelTools{display:inline-flex;gap:6px}
+.updates{padding:8px 12px;background:#eaf2ff;border-bottom:1px solid #b8d0f5;display:flex;flex-direction:column;gap:6px}
+.updates .item{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center}.updates .item b{color:#1b4fb0}
+.updates .meta{color:#5b6572;font-size:12px}.updates .notes{font-size:13px;flex-basis:100%;white-space:pre-wrap}
+.updates .uerr{color:#8a1c0f;flex-basis:100%}.updates button.pri{background:#2f7df6;border-color:#2f7df6;color:#fff}
+.versions{background:#fff}.versions table{border-collapse:collapse}.versions td{padding:3px 10px 3px 0;vertical-align:top}
+.versions .cur{font-weight:700;color:#0a7a2f}
+.spin{display:inline-block;width:12px;height:12px;border:2px solid #c3d3ee;border-top-color:#2f7df6;border-radius:50%;animation:sp .8s linear infinite;vertical-align:-2px;margin-right:6px}@keyframes sp{to{transform:rotate(360deg)}}

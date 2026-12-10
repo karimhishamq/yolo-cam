@@ -62,7 +62,12 @@
     startTrain: function (body) { return req('POST', '/jobs', body); },
     models: function () { return req('GET', '/models'); },
     exportUrl: function (id) { return BASE + '/models/' + encodeURIComponent(id) + '/export'; },
-    deleteModel: function (id) { return req('DELETE', '/models/' + encodeURIComponent(id)); }
+    deleteModel: function (id) { return req('DELETE', '/models/' + encodeURIComponent(id)); },
+    publishStatus: function () { return req('GET', '/publish'); },
+    publish: function (id, body) { return req('POST', '/models/' + encodeURIComponent(id) + '/publish', body); },
+    releases: function () { return req('GET', '/publish/releases'); },
+    unpublish: function (key, rel) { return req('DELETE', '/publish/releases/' + encodeURIComponent(key) + '/' + encodeURIComponent(rel)); },
+    clients: function () { return req('GET', '/publish/clients'); }
   };
 
   // Live job updates: SSE with automatic fallback to polling. cb(job|null, err). Returns {close}.

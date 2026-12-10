@@ -34,3 +34,19 @@ def slug(s: str) -> str:
     while "--" in out:
         out = out.replace("--", "-")
     return out[:30] or "model"
+
+
+def same_origin(headers) -> bool:
+    """Browsers send Origin on cross-site POST/PATCH/DELETE. Without this check any page open in the user's browser could
+    drive the trainer on http://localhost:<port> (a form or text/plain POST needs no CORS preflight): delete models,
+    start jobs, publish to customers. No Origin = not a browser (curl, scripts, tests): allowed. "null" is refused.
+    (Same rule as the detector; a reverse proxy in front must forward the original Host header.)"""
+    from urllib.parse import urlsplit
+    origin = headers.get("origin")
+    if origin is None:
+        return True
+    try:
+        netloc = urlsplit(origin).netloc.lower()
+    except ValueError:
+        return False
+    return bool(netloc) and netloc == (headers.get("host") or "").lower()

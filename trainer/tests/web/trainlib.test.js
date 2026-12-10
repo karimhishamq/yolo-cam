@@ -119,3 +119,12 @@ test('escaping and error texts', () => {
   assert.match(L.errText(0, null), /Cannot reach the trainer/); assert.match(L.errText(409, { busy: 'job x is running', active_job: 'x' }), /Another job is running/);
   assert.match(L.errText(413, null), /too large/); assert.equal(L.errText(422, { error: 'bad name' }), 'bad name'); assert.match(L.errText(502, null), /not available/);
 });
+
+test('publish helpers: model key, customers, installed text', () => {
+  assert.equal(L.modelKey('Pen+Mouse'), 'pen-mouse'); assert.equal(L.modelKey('  Héllo  Wörld '), 'h-llo-w-rld');
+  assert.equal(L.modelKey(''), 'model'); assert.equal(L.modelKey('+++'), 'model'); assert.equal(L.modelKey('a'.repeat(99)).length, 40);
+  assert.ok(L.validKey('pen-mouse')); assert.ok(!L.validKey('-x')); assert.ok(!L.validKey('Pen')); assert.ok(!L.validKey('a'.repeat(41)));
+  assert.deepEqual(L.parseCustomers(' a, b ,,a'), ['a', 'b']); assert.deepEqual(L.parseCustomers(''), []);
+  assert.equal(L.installedText([{ key: 'pen', release: 2 }, { key: 'cup', release: 1 }], { pen: 3, cup: 1 }), 'pen r2 (latest r3), cup r1');
+  assert.equal(L.installedText([], {}), 'none');
+});

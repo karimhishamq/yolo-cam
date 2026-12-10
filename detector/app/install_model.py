@@ -12,8 +12,9 @@ Install = validate everything in a staging dir next to the registry, then one re
 half-installed model. Rejected: non-zip, unexpected files (e.g. best.pt, images, folders), unsafe paths, encrypted or
 oversized members, bad manifest, sha256 mismatch, ONNX that does not load/run, classes/imgsz/task not matching the ONNX.
 
-TODO(update-service): the remote "update available -> Update now" flow should call install() with the downloaded zip;
-the UI import button / endpoint is temporary until then (switch off with DETECTOR_ALLOW_IMPORT=0).
+Remote model updates (app.updates: "Update available -> Update now", and switching to an older release) download the
+package from the update server and call install() with source="update" and extra={key, release, ...}; the UI import
+button / endpoint stays as a temporary fallback (switch off with DETECTOR_ALLOW_IMPORT=0).
 TODO(signing): verify the package signature (e.g. a detached manifest signature against a pinned public key) in
 validate_package() BEFORE anything is extracted; reject unsigned packages once signing is rolled out.
 """
@@ -139,8 +140,9 @@ def _cleanup_stale(root: Path):
         pass
 
 
-def install(zip_path, root=None, replace=False, loader=None, source="cli") -> dict:
-    """Validate and install one package into the registry at `root` (default <DETECTOR_DATA>/models)."""
+def install(zip_path, root=None, replace=False, loader=None, source="cli", extra=None) -> dict:
+    """Validate and install one package into the registry at `root` (default <DETECTOR_DATA>/models).
+    `extra` is recorded in install.json (the update client stores key / release / rollback_from there)."""
     root = Path(root) if root else models_dir()
     root.mkdir(parents=True, exist_ok=True)
     _cleanup_stale(root)
@@ -149,7 +151,7 @@ def install(zip_path, root=None, replace=False, loader=None, source="cli") -> di
     try:
         m = validate_package(zip_path, stage, loader)
         target = root / m["id"]
-        info = {"installed": now_iso(), "installed_ns": time.time_ns(), "sha256": m["sha256"], "source": source}
+        info = {**(extra or {}), "installed": now_iso(), "installed_ns": time.time_ns(), "sha256": m["sha256"], "source": source}
         with open(stage / "install.json", "w", encoding="utf-8") as f:
             json.dump(info, f)
         old = None

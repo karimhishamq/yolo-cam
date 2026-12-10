@@ -5,20 +5,32 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_NO_CACHE_DIR=1 \
     YOLO_CONFIG_DIR=/tmp/Ultralytics WEIGHTS_DIR=/weights DATA_DIR=/data MPLCONFIGDIR=/tmp/matplotlib
 RUN apt-get update && apt-get install -y --no-install-recommends libxcb1 libgl1 libglib2.0-0 libgomp1 && rm -rf /var/lib/apt/lists/*
 RUN pip install ultralytics==8.4.226 onnx==1.23.2 onnxslim==0.1.99 opencv-python-headless==4.10.0.84 \
-    fastapi==0.115.6 "uvicorn[standard]==0.34.0" python-multipart==0.0.20 pyyaml \
+    fastapi==0.115.6 "uvicorn[standard]==0.34.0" python-multipart==0.0.20 httpx==0.28.1 pyyaml \
     --extra-index-url https://download.pytorch.org/whl/cpu
 # weights baked in: runtime needs no network
+# Retried with growing pauses: github.com release downloads are refused intermittently on some networks, and a
+# transient refusal used to fail the whole build. A partial file is removed before each retry.
 RUN mkdir /weights && cd /weights && python - <<EOF
 from ultralytics.utils.downloads import attempt_download_asset
-import os
+import os, time
 for w, must in (("yolo26n-seg.pt", 1), ("yolo26s-seg.pt", 1), ("sam2.1_t.pt", 1), ("mobile_sam.pt", 0)):
-    try:
-        attempt_download_asset("/weights/" + w)
-    except Exception as e:
-        print("download failed", w, e)
-        if must: raise
-    print(w, os.path.getsize("/weights/" + w) if os.path.exists("/weights/" + w) else "MISSING", flush=True)
-    assert os.path.exists("/weights/" + w) or not must
+    p, last = "/weights/" + w, None
+    for attempt, pause in enumerate((0, 10, 30, 60, 120)):
+        time.sleep(pause)
+        try:
+            attempt_download_asset(p)
+            if os.path.exists(p) and os.path.getsize(p) > 1_000_000:
+                break
+            last = "missing or truncated file"
+        except Exception as e:
+            last = e
+        print(f"download attempt {attempt + 1} failed: {w}: {last}", flush=True)
+        if os.path.exists(p):
+            os.remove(p)
+    else:
+        print("download failed", w, last, flush=True)
+        if must: raise SystemExit(f"could not download {w}: {last}")
+    print(w, os.path.getsize(p) if os.path.exists(p) else "MISSING", flush=True)
 EOF
 RUN chmod -R a+rX /weights
 # Fonts baked in: Ultralytics check_font() (called by check_det_dataset at every training/benchmark start) otherwise

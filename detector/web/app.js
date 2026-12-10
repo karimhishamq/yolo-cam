@@ -240,6 +240,74 @@ $('removeBtn').onclick = async () => {
     setModel('fast'); await refreshModels(); toast('Removed "' + m.name + '".');
   } catch (e) { toast('Remove failed: cannot reach the detector.', 9000, true); }
 };
+// ---- remote model updates (only when the detector runs with UPDATE_SERVER_URL; otherwise nothing is shown) ----
+let upd = null, updT = 0, applying = null, updErr = {}, showVersions = false;
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function renderUpdates() {
+  const box = $('updates'), items = DetectLib.updateItems(upd);
+  box.textContent = '';
+  for (const it of items) {
+    const row = el('div', 'item');
+    row.append(el('b', null, it.title), el('span', 'meta', it.meta));
+    const btn = el('button', 'pri', applying && applying.key === it.key ? '' : it.button);
+    if (applying && applying.key === it.key) { btn.append(el('span', 'spin'), 'Installing…'); }
+    btn.disabled = !!applying; btn.onclick = () => applyUpdate(it.key, null);
+    row.append(btn);
+    if (it.notes) row.append(el('span', 'notes', it.notes));
+    if (updErr[it.key]) row.append(el('span', 'uerr', updErr[it.key]));
+    box.append(row);
+  }
+  box.hidden = !items.length;
+  const ms = (upd && upd.enabled && upd.models) || [];
+  $('versionsBtn').hidden = !ms.length;
+  const vb = $('versions'); vb.textContent = ''; vb.hidden = !showVersions || !ms.length;
+  if (vb.hidden) return;
+  for (const m of ms) {
+    vb.append(el('b', null, (m.name || m.key) + ' - installed: release ' + m.installed_release + (m.rollback_from ? ' (switched back from release ' + m.rollback_from + ')' : '')));
+    const rows = DetectLib.versionRows(m), t = el('table');
+    if (!rows.length) vb.append(el('span', 'meta', upd.last_error ? 'Release list unavailable: ' + upd.last_error : 'No release list yet (the update server has not been reached).'));
+    for (const r of rows) {
+      const tr = el('tr'), act = el('td');
+      if (r.installed) act.append(el('span', 'cur', 'installed'));
+      else {
+        const b = el('button', null, applying && applying.key === m.key && applying.release === r.release ? 'Installing…' : 'Switch to this version');
+        b.disabled = !!applying; b.onclick = () => { if (confirm(DetectLib.switchPrompt(m, r))) applyUpdate(m.key, r.release); };
+        act.append(b);
+      }
+      tr.append(el('td', r.installed ? 'cur' : null, r.label + (r.latest ? ' · latest' : '')), el('td', 'meta', [r.date, r.size].filter(Boolean).join(' · ')), el('td', 'notes', r.notes), act);
+      t.append(tr);
+    }
+    vb.append(t);
+    if (updErr[m.key]) vb.append(el('div', 'uerr', updErr[m.key]));
+  }
+}
+async function refreshUpdates() {
+  try {
+    const r = await fetch('/api/detect/updates', { cache: 'no-store' });
+    if (!r.ok) return;
+    upd = await r.json();
+    renderUpdates();
+  } catch (e) { /* detector restarting: keep the last state */ }
+}
+function updatesLoop() { clearTimeout(updT); if (!document.hidden) refreshUpdates(); updT = setTimeout(updatesLoop, 30000); }
+async function applyUpdate(key, release) {
+  if (applying) return;
+  const cur = DetectLib.find(models, model), curKey = cur && cur.key;
+  applying = { key, release }; delete updErr[key]; renderUpdates();
+  try {
+    let r, j = null;
+    try { r = await fetch('/api/detect/updates/' + encodeURIComponent(key) + '/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(release ? { release } : {}) }); }
+    catch (x) { r = { ok: false, status: 0 }; }
+    try { j = r.status ? await r.json() : null; } catch (x) { j = null; }
+    if (!r.ok) { updErr[key] = DetectLib.updateError(r.status, j); toast('Update failed: ' + updErr[key], 9000, true); return; }
+    if (j.updates) upd = j.updates;
+    const m = j.installed || {};
+    if (curKey === key && m.id) setModel(m.id);          // the replaced release was selected: keep using this model line
+    await refreshModels();
+    toast('Installed "' + (m.name || key) + '" release ' + (m.release || release || '') + (curKey === key ? ' - now selected.' : '.'));
+  } finally { applying = null; renderUpdates(); }
+}
+$('versionsBtn').onclick = () => { showVersions = !showVersions; renderUpdates(); if (showVersions) refreshUpdates(); };
 $('conf').oninput = e => { conf = parseFloat(e.target.value); $('confV').textContent = conf.toFixed(2); syncTracker(); sendCfg(); };
 $('noPerson').onchange = e => { noPerson = e.target.checked; syncTracker(); sendCfg(); draw(); };
 function setBright(x) { bright = x; v.style.setProperty('--b', x); $('bright').value = x; $('brightV').textContent = x.toFixed(1); localStorage.setItem('yc_bright', x); }
@@ -257,5 +325,6 @@ else if (!navigator.mediaDevices) say('This browser does not support camera acce
 else listCams();
 connect();
 modelsLoop();
-document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshModels(); });
+updatesLoop();
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { refreshModels(); refreshUpdates(); } });
 })();

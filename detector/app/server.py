@@ -11,6 +11,10 @@ Run: python -m uvicorn app.server:app --host 0.0.0.0 --port 8765 --ws-max-size 8
   DELETE /api/detect/models/{id}   remove an installed custom model ("custom:<id>" or "<id>")  } DETECTOR_ALLOW_IMPORT=1
 Both reuse app.install_model (same validation + atomic install as the support CLI). NO AUTH: keep the port on
 127.0.0.1 / trusted networks. The flag exists so customer builds can turn the import off once remote updates exist.
+Remote model updates (app.updates; only when UPDATE_SERVER_URL is set, NOT gated by DETECTOR_ALLOW_IMPORT):
+  GET  /api/detect/updates                  {enabled, last_check, last_error, available:[offers], models:[per key: releases]}
+  POST /api/detect/updates/check            check now (rate-limited)
+  POST /api/detect/updates/{key}/apply      optional JSON {"release": N} (default: latest offered; older = rollback)
 """
 import asyncio
 import json
@@ -31,7 +35,8 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from .coco import COCO_NAMES
-from . import install_model
+from . import DETECTOR_VERSION, install_model
+from .updates import UpdateError, Updater
 from .package import ID_RE, PackageError
 from .registry import PREFIX, ModelCache, Registry, is_custom_selector, public
 
@@ -55,6 +60,12 @@ class Settings:
     allow_import: bool = True             # temporary UI/API import (DETECTOR_ALLOW_IMPORT, default "1")
     max_import_mb: int = 200
     web: Path = WEB_DIR
+    update_url: str = ""                  # UPDATE_SERVER_URL; empty = remote updates off (UI shows nothing)
+    update_key: str = ""                  # UPDATE_CLIENT_KEY (this customer's key on the update server)
+    update_check_s: int = 21600           # UPDATE_CHECK_S; the server's check_interval_s overrides it; floor 10 s
+    update_max_mb: int = 300              # UPDATE_MAX_MB: largest package download accepted
+    update_min_manual_s: float = 5.0      # "check now" rate limit
+    update_start_delay_s: float = 3.0     # first check this long after startup
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -65,7 +76,9 @@ class Settings:
                    cache_size=int(e.get("CUSTOM_MODEL_CACHE") or 3),
                    allow_import=e.get("DETECTOR_ALLOW_IMPORT", "1").strip().lower() not in ("0", "false", "no", "off"),
                    max_import_mb=int(e.get("DETECTOR_MAX_IMPORT_MB") or 200),
-                   web=Path(e.get("DETECTOR_WEB") or WEB_DIR))
+                   web=Path(e.get("DETECTOR_WEB") or WEB_DIR),
+                   update_url=(e.get("UPDATE_SERVER_URL") or "").strip(), update_key=(e.get("UPDATE_CLIENT_KEY") or "").strip(),
+                   update_check_s=int(e.get("UPDATE_CHECK_S") or 21600), update_max_mb=int(e.get("UPDATE_MAX_MB") or 300))
 
 
 def _default_loader(path, names, threads):
@@ -166,7 +179,7 @@ def infer(det, data, conf, exclude=frozenset()):
 
 
 # ---------------- app ----------------
-def create_app(settings: Settings | None = None, loader=None) -> FastAPI:
+def create_app(settings: Settings | None = None, loader=None, update_transport=None) -> FastAPI:
     s = settings or Settings.from_env()
     loader = loader or _default_loader
     registry = Registry(s.data / "models")
@@ -184,6 +197,17 @@ def create_app(settings: Settings | None = None, loader=None) -> FastAPI:
                 errors[k] = str(e)
                 log.exception("could not load built-in model %s (%s)", k, p)
 
+    async def _update_install(path, extra):
+        return await asyncio.get_running_loop().run_in_executor(loader_pool, lambda: install_model.install(
+            path, root=registry.root, replace=True, loader=loader, source="update", extra=extra))
+
+    async def _update_remove(mid):
+        await asyncio.get_running_loop().run_in_executor(loader_pool, lambda: install_model.remove(mid, root=registry.root))
+
+    updater = Updater(s.update_url, s.update_key, registry, _update_install, _update_remove, check_s=s.update_check_s,
+                      max_mb=s.update_max_mb, min_manual_s=s.update_min_manual_s, start_delay_s=s.update_start_delay_s,
+                      transport=update_transport)
+
     @asynccontextmanager
     async def lifespan(app):
         try:
@@ -192,12 +216,18 @@ def create_app(settings: Settings | None = None, loader=None) -> FastAPI:
             log.warning("custom model dir %s not writable: %s", registry.root, e)
         task = asyncio.get_running_loop().run_in_executor(loader_pool, load_builtin)
         app.state.builtin_task = task
+        upd_task = asyncio.create_task(updater.run()) if updater.enabled else None
+        if updater.enabled:
+            log.info("remote model updates: %s (detector %s)", updater.url, DETECTOR_VERSION)
         yield
+        if upd_task:
+            upd_task.cancel()
         loader_pool.shutdown(wait=False, cancel_futures=True)
         pool.shutdown(wait=False, cancel_futures=True)
 
     app = FastAPI(title="yolo-cam detector", lifespan=lifespan, docs_url="/api/detect/docs", openapi_url="/api/detect/openapi.json")
     app.state.settings, app.state.registry, app.state.cache, app.state.builtin = s, registry, cache, builtin
+    app.state.updater = updater
 
     def ready():
         return all(k in builtin for k in s.builtin)
@@ -213,7 +243,7 @@ def create_app(settings: Settings | None = None, loader=None) -> FastAPI:
     def info():
         lst = registry.list()
         return JSONResponse({"service": "yolo-cam-detector", "api": API_VERSION, "ready": ready(), "threads": s.threads,
-                             "builtin": sorted(builtin), "allow_import": s.allow_import, "custom_models": len(lst), "default_custom": public(lst[0])["id"] if lst else None},
+                             "builtin": sorted(builtin), "allow_import": s.allow_import, "version": DETECTOR_VERSION, "updates": updater.enabled, "custom_models": len(lst), "default_custom": public(lst[0])["id"] if lst else None},
                             headers={"Cache-Control": "no-store"})
 
     @app.get("/api/detect/models")
@@ -225,7 +255,8 @@ def create_app(settings: Settings | None = None, loader=None) -> FastAPI:
                         "imgsz": getattr(det, "size", 640), "task": None, "installed": None, "loaded": det is not None})
         lst = registry.list()
         out += [public(e) for e in lst]
-        return JSONResponse({"models": out, "default_custom": public(lst[0])["id"] if lst else None, "allow_import": s.allow_import},
+        return JSONResponse({"models": out, "default_custom": public(lst[0])["id"] if lst else None, "allow_import": s.allow_import,
+                             "updates": updater.enabled},
                             headers={"Cache-Control": "no-store"})
 
     # ---- temporary import / remove (flag-gated, no auth: trusted networks only) ----
@@ -300,6 +331,47 @@ def create_app(settings: Settings | None = None, loader=None) -> FastAPI:
             return err(404, "model not found")
         log.info("model removed via API: %s", raw)
         return {"removed": PREFIX + raw}
+
+    # ---- remote model updates (official path; requires UPDATE_SERVER_URL, independent of DETECTOR_ALLOW_IMPORT) ----
+    @app.get("/api/detect/updates")
+    def updates():
+        return JSONResponse(updater.view(), headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/detect/updates/check")
+    async def updates_check(request: Request):
+        if not same_origin(request.headers):
+            return err(403, "cross-site request refused")
+        if not updater.enabled:
+            return err(404, "updates are not enabled on this detector (UPDATE_SERVER_URL)")
+        try:
+            await updater.check_now()
+        except UpdateError as e:
+            return err(e.status, e.msg)
+        return JSONResponse(updater.view(), headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/detect/updates/{key}/apply")
+    async def updates_apply(key: str, request: Request):
+        if not same_origin(request.headers):
+            return err(403, "cross-site request refused")
+        release = None
+        raw = await request.body()
+        if raw.strip():
+            try:
+                body = json.loads(raw)
+            except ValueError:
+                return err(400, "body must be JSON like {\"release\": 3}")
+            if not isinstance(body, dict):
+                return err(400, "body must be a JSON object")
+            release = body.get("release")
+        try:
+            m = await updater.apply(key, release)
+        except UpdateError as e:
+            return err(e.status, e.msg)
+        except PackageError as e:
+            log.warning("update %s rejected by the installer: %s", key, e)
+            return err(422, f"the package failed validation and was not installed: {e}")
+        e = registry.get(m["id"])
+        return JSONResponse({"installed": public(e) if e else {"id": PREFIX + m["id"]}, "updates": updater.view()}, status_code=201)
 
     @app.websocket("/api/detect/ws")
     async def ws_detect(ws: WebSocket):

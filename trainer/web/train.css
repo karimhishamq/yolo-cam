@@ -27,7 +27,7 @@
 .spin{display:inline-block;width:16px;height:16px;border:2px solid #c3d3ee;border-top-color:#2f7df6;border-radius:50%;animation:sp .8s linear infinite;vertical-align:-3px;margin-right:6px}@keyframes sp{to{transform:rotate(360deg)}}
 table.t{border-collapse:collapse;width:100%}table.t th,table.t td{padding:6px 9px;border-bottom:1px solid #e4e8ee;text-align:left}table.t th{font-size:12px;color:#5b6572;text-transform:uppercase;letter-spacing:.03em}
 .objs .oname{font-weight:700;font-size:15px}
-.field{display:flex;flex-direction:column;gap:3px;font-size:12px;color:#5b6572}.field input,.field select{font-size:14px;padding:6px 8px;border:1px solid #b9c0ca;border-radius:5px;color:#1b1f24;background:#fff;min-width:0}
+.field{display:flex;flex-direction:column;gap:3px;font-size:12px;color:#5b6572}.field input,.field select,.field textarea{font-size:14px;padding:6px 8px;border:1px solid #b9c0ca;border-radius:5px;color:#1b1f24;background:#fff;min-width:0}
 .fields{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px}
 details>summary{cursor:pointer;font-weight:600;margin:6px 0}
 /* record */
@@ -70,3 +70,4 @@ pre.log{background:#101418;color:#c9d4e0;padding:10px;border-radius:6px;max-heig
 img.contact{width:100%;max-width:960px;border-radius:6px;display:block}
 .grid img.pend{opacity:.28}.grid img.fin{outline:2px solid #1a9b4b;outline-offset:-2px}
 a.btn{text-decoration:none;display:inline-block}a.btn:not(.pri){color:#1b1f24}
+#publishing .card td{vertical-align:top}.modal .field{margin:8px 0}

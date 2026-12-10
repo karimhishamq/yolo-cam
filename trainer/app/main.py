@@ -6,18 +6,18 @@ import time
 from pathlib import Path
 from typing import Literal, Optional
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import dataset, export, pipeline_api, registry, resources
+from . import dataset, export, pipeline_api, publish, registry, resources
 from .samclient import SamServer
 from .store import Store
 from .config import Config
 from .estimate import estimate as do_estimate, load_benchmark
 from .jobs import ACTIVE, JobManager, Busy, BadState, NotFound as JobNotFound
-from .util import slug
+from .util import same_origin, slug
 
 BASES = ("yolo26n-seg.pt", "yolo26s-seg.pt")
 ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
@@ -39,13 +39,19 @@ class TrainRequest(BaseModel):
     force: bool = False
 
 
+class PublishRequest(BaseModel):
+    key: Optional[str] = Field(None, max_length=40)            # model line; default = slug of the model name
+    notes: str = Field("", max_length=500)
+    customers: list[str] = Field(default_factory=list, max_length=200)   # empty = all customers
+
+
 class BenchRequest(BaseModel):
     imgsz_list: list[int] = Field([640, 480, 416], min_length=1, max_length=6)
     batch: list[int] = Field([4, 8], min_length=1, max_length=4)
     images: int = Field(32, ge=8, le=128)
 
 
-def create_app(cfg: Config | None = None, worker_cmd=None, sam_cmd=None, web_dir: Path | None = None) -> FastAPI:
+def create_app(cfg: Config | None = None, worker_cmd=None, sam_cmd=None, web_dir: Path | None = None, update_transport=None) -> FastAPI:
     cfg = cfg or Config.from_env()
     jm = JobManager(cfg, worker_cmd=worker_cmd)
     sam = SamServer(cfg, cmd=sam_cmd)
@@ -54,6 +60,13 @@ def create_app(cfg: Config | None = None, worker_cmd=None, sam_cmd=None, web_dir
     app = FastAPI(title="yolo-cam trainer", docs_url="/api/train/docs", openapi_url="/api/train/openapi.json")
     app.state.jm, app.state.cfg, app.state.sam, app.state.store = jm, cfg, sam, store
     app.add_event_handler("shutdown", sam.close)
+
+    @app.middleware("http")
+    async def refuse_cross_site(request, call_next):
+        # every state-changing API call (jobs, uploads, deletes, publish...) must come from the trainer's own page
+        if request.method in ("POST", "PUT", "PATCH", "DELETE") and request.url.path.startswith("/api/") and not same_origin(request.headers):
+            return JSONResponse({"error": "cross-site request refused"}, status_code=403)
+        return await call_next(request)
     pipeline_api.register(app, cfg, jm, sam, store)
 
     def err(code, msg, **extra):
@@ -207,6 +220,52 @@ def create_app(cfg: Config | None = None, worker_cmd=None, sam_cmd=None, web_dir
         except registry.NotFound:
             raise HTTPException(404, "model not found")
         return {"deleted": mid}
+
+    # ---- publish to the update server (company admin side; the trainer never talks to detectors) ----
+    def _pub(fn, *a, **kw):
+        try:
+            return fn(cfg, *a, transport=update_transport, **kw)
+        except publish.PublishError as e:
+            return err(e.status, e.msg)
+
+    @app.get("/api/train/publish")
+    def publish_status():
+        return publish.status(cfg)
+
+    @app.post("/api/train/models/{mid}/publish", status_code=201)
+    def publish_model(mid: str, req: PublishRequest):
+        if not publish.enabled(cfg):
+            return err(503, publish.status(cfg)["hint"])
+        try:
+            meta = registry.get_model(cfg, mid)
+        except registry.NotFound:
+            raise HTTPException(404, "model not found")
+        key = (req.key or "").strip() or publish.key_slug(meta.get("name") or mid)
+        if not publish.KEY_RE.match(key):
+            return err(422, "key must be 1-40 characters of a-z, 0-9 and '-', starting with a letter or digit")
+        customers = [c.strip() for c in req.customers if c and c.strip()]
+        try:
+            data, man = export.build_package(cfg, mid)
+        except registry.NotFound:
+            raise HTTPException(404, "model not found")
+        r = _pub(publish.publish, data, export.filename(man), key, req.notes.strip(), customers)
+        if isinstance(r, JSONResponse):
+            return r
+        return JSONResponse(r, status_code=201)
+
+    @app.get("/api/train/publish/releases")
+    def publish_releases():
+        return _pub(publish.releases)
+
+    @app.delete("/api/train/publish/releases/{key}/{release}")
+    def publish_unpublish(key: str, release: int):
+        if not publish.KEY_RE.match(key) or release < 1:
+            raise HTTPException(404, "release not found")
+        return _pub(publish.unpublish, key, release)
+
+    @app.get("/api/train/publish/clients")
+    def publish_clients():
+        return _pub(publish.clients)
 
     # ---- Train UI ----
     @app.get("/", include_in_schema=False)

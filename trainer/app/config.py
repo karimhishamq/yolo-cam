@@ -25,6 +25,9 @@ class Config:
     min_free_disk_mb: int = 1500
     kill_grace_s: float = 5.0
     sam_idle_s: float = 300.0
+    update_url: str = ""          # UPDATE_SERVER_URL (company update server); empty -> Publish disabled
+    publish_key: str = ""         # UPDATE_PUBLISH_KEY (publisher key on the update server); empty -> Publish disabled
+    update_timeout_s: float = 120.0
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -36,6 +39,8 @@ class Config:
             keep_models=int(e.get("KEEP_MODELS", "5")),
             min_free_disk_mb=int(e.get("MIN_FREE_DISK_MB", "1500")),
             sam_idle_s=float(e.get("SAM_IDLE_S", "300")),
+            update_url=(e.get("UPDATE_SERVER_URL") or "").strip().rstrip("/"),
+            publish_key=(e.get("UPDATE_PUBLISH_KEY") or "").strip(),
         )
 
     @property

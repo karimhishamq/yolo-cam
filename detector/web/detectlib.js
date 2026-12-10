@@ -1,4 +1,4 @@
-/* Pure helpers for the Detect UI model selector / import (no DOM). UMD: window.DetectLib / require(). */
+/* Pure helpers for the Detect UI model selector / import / remote updates (no DOM). UMD: window.DetectLib / require(). */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.DetectLib = factory();
@@ -41,5 +41,46 @@
     if (status === 413) return e || 'That file is too large.';
     return e ? String(e) : 'Import failed (HTTP ' + status + ').';
   }
-  return { isCoco: isCoco, excludeFor: excludeFor, modelOptions: modelOptions, reconcile: reconcile, find: find, replyLabel: replyLabel, importError: importError };
+  // ---- remote model updates (GET /api/detect/updates) ----
+  function fmtBytes(n) {
+    if (n == null || !isFinite(n)) return '';
+    if (n < 1024) return n + ' B';
+    if (n < 1048576) return (n / 1024).toFixed(0) + ' KB';
+    return (n / 1048576).toFixed(1) + ' MB';
+  }
+  function fmtDate(iso) { return iso ? String(iso).replace('T', ' ').slice(0, 16) : ''; }
+  // banner rows for the offers ("new" model / "update"); after a rollback a newer release is still offered, worded neutrally
+  function updateItems(view) {
+    if (!view || !view.enabled) return [];
+    return (view.available || []).map(function (o) {
+      var name = o.name || o.key, rel = ' (release ' + o.release + ')';
+      var title = o.kind === 'new' ? 'New model available: ' + name + rel
+        : o.rolled_back ? 'Newer release available: ' + name + rel + ' - you are using release ' + o.installed_release
+          : 'Update available: ' + name + rel + (o.installed_release ? ' - installed: release ' + o.installed_release : '');
+      var meta = [o.version ? 'version ' + o.version : '', o.classes ? o.classes.length + ' classes: ' + o.classes.join(', ') : '', fmtBytes(o.package_bytes), o.published ? 'published ' + fmtDate(o.published) : '']
+        .filter(Boolean).join(' · ');
+      return { key: o.key, release: o.release, title: title, meta: meta, notes: o.notes || '', button: o.kind === 'new' ? 'Install now' : 'Update now' };
+    });
+  }
+  // "Versions" list of one update-managed model: every release the server offers, installed one marked
+  function versionRows(m) {
+    var cur = m && m.installed_release;
+    return ((m && m.releases) || []).map(function (r) {
+      var action = r.installed || r.release === cur ? null : r.release < cur ? 'rollback' : 'update';
+      return { release: r.release, label: 'Release ' + r.release + (r.version ? ' (v' + r.version + ')' : ''), date: fmtDate(r.published), notes: r.notes || '',
+        size: fmtBytes(r.package_bytes), installed: !action, action: action, latest: r.release === m.latest };
+    });
+  }
+  function switchPrompt(m, row) {
+    return (row.action === 'rollback' ? 'Go back to an older version of "' : 'Switch to a newer version of "') + (m.name || m.key) + '": release ' + row.release +
+      ' (now: release ' + m.installed_release + ')? It is downloaded from the update server and installed; the current version is removed afterwards.';
+  }
+  function updateError(status, body) {
+    var e = body && body.error;
+    if (status === 0) return 'Cannot reach the detector.';
+    if (status === 409) return e || 'Another update is being installed.';
+    return e ? String(e) : 'Update failed (HTTP ' + status + ').';
+  }
+  return { fmtBytes: fmtBytes, updateItems: updateItems, versionRows: versionRows, switchPrompt: switchPrompt, updateError: updateError,
+    isCoco: isCoco, excludeFor: excludeFor, modelOptions: modelOptions, reconcile: reconcile, find: find, replyLabel: replyLabel, importError: importError };
 });

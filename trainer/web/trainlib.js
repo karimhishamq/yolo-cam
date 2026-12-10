@@ -222,6 +222,27 @@
 
   // ---- recording coaching ----
   var TIPS = ['Rotate it slowly - show every side', 'Tilt it up and down', 'Move it closer and farther', 'Change the background / move to a different spot', 'Keep only this object in view; no other objects'];
+  // ---- publish to the update server ----
+  // model key = stable name of a model line ("pen-mouse"); same rule as the update server: [a-z0-9-], max 40
+  function modelKey(name) {
+    var s = String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '');
+    return s || 'model';
+  }
+  function validKey(k) { return /^[a-z0-9][a-z0-9-]{0,39}$/.test(String(k || '')); }
+  // "a, b ,,a" -> ["a","b"] (empty = all customers)
+  function parseCustomers(s) {
+    var out = [];
+    String(s || '').split(',').forEach(function (c) { c = c.trim(); if (c && out.indexOf(c) < 0) out.push(c); });
+    return out;
+  }
+  // installed models of one customer vs the latest release of each key: "pen-mouse r2 (latest r3)"
+  function installedText(installed, latestByKey) {
+    if (!installed || !installed.length) return 'none';
+    return installed.map(function (i) {
+      var lat = latestByKey && latestByKey[i.key];
+      return i.key + ' r' + i.release + (lat && lat !== i.release ? (i.release < lat ? ' (latest r' + lat + ')' : ' (newer than published r' + lat + ')') : '');
+    }).join(', ');
+  }
   var TIP_S = 7;
   function coachTip(elapsedS) { return TIPS[Math.floor(Math.max(0, elapsedS) / TIP_S) % TIPS.length]; }
   function lumaHint(mean) { return mean < 45 ? 'Too dark - add light' : mean > 225 ? 'Too bright - reduce glare' : ''; }
@@ -250,5 +271,5 @@
     flagInfo: flagInfo, sortLabels: sortLabels, labelCounts: labelCounts, fidsInRange: fidsInRange, scalePoly: scalePoly, clientToImage: clientToImage, polyCentroid: polyCentroid,
     fitSize: fitSize, trainSession: trainSession, valSession: valSession, objectStatus: objectStatus,
     nextStepFor: nextStepFor, labelledFrames: labelledFrames, isReady: isReady, approxTrainImages: approxTrainImages, approxValImages: approxValImages,
-    classWarnings: classWarnings, estimateView: estimateView, coachTip: coachTip, lumaHint: lumaHint, blurHint: blurHint, lapVar: lapVar, errText: errText, TIPS: TIPS, TIP_S: TIP_S };
+    classWarnings: classWarnings, estimateView: estimateView, coachTip: coachTip, lumaHint: lumaHint, blurHint: blurHint, lapVar: lapVar, errText: errText, modelKey: modelKey, validKey: validKey, parseCustomers: parseCustomers, installedText: installedText, TIPS: TIPS, TIP_S: TIP_S };
 });

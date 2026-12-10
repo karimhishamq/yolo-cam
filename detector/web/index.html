@@ -8,6 +8,7 @@
   <button id="startBtn">Start camera</button>
   <label>Model <select id="model" title="Model"><option value="fast">COCO Fast (n)</option><option value="accurate">COCO Accurate (s)</option></select></label>
   <span id="modelTools" hidden><button id="importBtn" title="Install a model package (.zip) exported by the trainer">Import model</button><button id="removeBtn" hidden title="Remove the selected custom model from this detector">Remove</button><input id="importFile" type="file" accept=".zip,application/zip" hidden></span>
+  <button id="versionsBtn" hidden title="Installed models from the update server: switch to another release">Versions</button>
   <label>Conf <input id="conf" type="range" min="0.05" max="0.95" step="0.05" value="0.35"> <b id="confV">0.35</b></label>
   <label id="noPersonLbl"><input id="noPerson" type="checkbox" checked> Hide persons</label>
   <label>Brightness <input id="bright" type="range" min="0.6" max="2.5" step="0.1" value="1.4"> <b id="brightV">1.4</b></label>
@@ -17,6 +18,8 @@
   <span id="stats">FPS – · latency – · model –</span>
 </header>
 <div id="msg" class="msg"></div>
+<section id="updates" class="updates" aria-label="Model updates" hidden></section>
+<section id="versions" class="updates versions" aria-label="Model versions" hidden></section>
 <main id="viewDetect"><div id="stage"><video id="v" playsinline muted></video><canvas id="c"></canvas></div></main>
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 <script src="tracker.js"></script>
