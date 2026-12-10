@@ -2,7 +2,7 @@ import asyncio,json,sys,time
 import cv2,websockets
 # usage: rec.py video start dur model out [url] ; frame = video time following wall clock (like a live camera)
 vid,start,dur,model,out=sys.argv[1],float(sys.argv[2]),float(sys.argv[3]),sys.argv[4],sys.argv[5]
-url=sys.argv[6] if len(sys.argv)>6 else 'ws://gateway:8080/ws'
+url=sys.argv[6] if len(sys.argv)>6 else 'ws://detector:8765/api/detect/ws'
 LOW=float(sys.argv[7]) if len(sys.argv)>7 else 0.15
 cap=cv2.VideoCapture('/s/'+vid);fps=cap.get(5) or 25;n=int(cap.get(7))
 async def main():

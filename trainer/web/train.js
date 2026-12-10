@@ -4,7 +4,7 @@
   var TU = TrainUI, L = TU.L, api = TU.api, h = TU.h, S = TU.S;
   var root = document.getElementById('viewTrain'), badge = document.getElementById('jobBadge');
   var STEPS = [['objects', 'Objects'], ['record', 'Record'], ['select', 'Select'], ['outline', 'Outline'], ['review', 'Review'], ['train', 'Train'], ['results', 'Results']];
-  var cleanup = null, visible = false, bannerEl = null, renderTok = 0, hadStored = false, firstPoll = true, pollT = 0;
+  var cleanup = null, visible = true, bannerEl = null, renderTok = 0, hadStored = false, firstPoll = true, pollT = 0;
 
   try { var st = JSON.parse(localStorage.getItem('yc_train') || 'null'); if (st) { hadStored = true; ['step', 'oid', 'role', 'sel', 'extra', 'jobId', 'pending'].forEach(function (k) { if (st[k] !== undefined) S[k] = st[k]; }); } } catch (e) { /* ignore */ }
   if (!STEPS.some(function (s) { return s[0] === S.step; })) S.step = 'objects';
@@ -12,7 +12,8 @@
   TU.obj = function (id) { id = id || S.oid; return S.objects.filter(function (o) { return o.id === id; })[0] || null; };
   TU.refreshObjects = async function () { S.objects = await api.objects(); S.sel = (S.sel || []).filter(function (id) { return TU.obj(id); }); return S.objects; };
   TU.go = function (step, patch) { Object.assign(S, patch || {}, { step: step }); TU.persist(); render(); };
-  TU.toast = function (t) { if (window.YC) YC.toast(t); };
+  var toastEl = document.getElementById('toast'), toastT = 0;
+  TU.toast = function (t, ms) { toastEl.textContent = t; toastEl.hidden = false; clearTimeout(toastT); toastT = setTimeout(function () { toastEl.hidden = true; }, ms || 4500); };
   TU.errBox = function () { var el = h('div', { class: 'err', role: 'alert', hidden: true }); el.show = function (e) { el.textContent = typeof e === 'string' ? e : (e && e.message) || 'Something went wrong.'; el.hidden = false; }; el.clear = function () { el.hidden = true; }; return el; };
   TU.visible = function () { return visible; };
 
@@ -37,7 +38,7 @@
   function updateBanner() {
     if (!bannerEl) return;
     bannerEl.hidden = !S.down;
-    if (S.down) { bannerEl.textContent = 'Cannot reach the trainer service. The Detect tab keeps working. Retrying… (is the yolo-cam-trainer container running?)'; }
+    if (S.down) { bannerEl.textContent = 'Cannot reach the trainer service. Retrying… (is the yolo-cam-trainer container running?)'; }
   }
   async function render() {
     var tok = ++renderTok;
@@ -80,7 +81,7 @@
     }
     pollT = setTimeout(poll, visible ? 3000 : 5000);
   }
-  document.addEventListener('yc:tab', function (e) { visible = e.detail === 'train'; if (visible) render(); else if (cleanup) { try { cleanup(); } catch (x) { /* ignore */ } cleanup = null; } });
+  badge.onclick = function () { if (S.active && (S.active.type === 'train' || S.active.type === 'dataset' || S.active.type === 'benchmark')) TU.go('train'); };
 
   // ---- Objects step ----
   TU.steps.objects = { render: function (root) {
@@ -116,7 +117,7 @@
           h('button', { class: 'btn danger', onclick: async function () { if (await TU.confirm('Delete "' + o.name + '" and all of its recordings and labels?', 'Delete', true)) { try { await api.deleteObject(o.id); await TU.refreshObjects(); TU.go('objects'); } catch (e) { err.show(e); } } } }, 'Delete')));
     }
     TU.put(root, h('div', { class: 'row sp' }, h('div', null, h('h2', { text: 'Teach the app new objects' }), h('p', { class: 'muted', text: 'Record an object, click it once to outline it, and the app learns to detect it live.' })), newBtn), err,
-      h('div', { class: 'card warn small' }, h('b', { text: 'Heads-up: shared CPU. ' }), 'Labelling and training use most of the CPU, so the live Detect view runs about 50% slower while they run (measured). Only one labelling/training job runs at a time; you can keep using the page meanwhile.'),
+      h('div', { class: 'card warn small' }, h('b', { text: 'Heads-up: shared CPU. ' }), 'Labelling and training use most of the CPU, so a detector on the same machine runs about 50% slower while they run (measured). Only one labelling/training job runs at a time; you can keep using the page meanwhile.'),
       formBox, objs.length ? list : h('div', { class: 'card muted', text: 'No objects yet. Press "Teach a new object" to start.' }),
       h('div', { class: 'row' }, trainBtn, h('button', { class: 'btn', onclick: function () { TU.go('results'); } }, 'My trained models')), stor);
     objs.forEach(function (o) { TU.put(list, row(o)); });
@@ -130,6 +131,6 @@
     return function () { dead = true; };
   } };
 
-  if (location.hash === '#train') { visible = true; render(); }
+  render();
   poll();
 })();

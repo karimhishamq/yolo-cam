@@ -78,15 +78,22 @@ def test_train_job_lifecycle_and_events(client, cfg):
 
 def test_models_registry_endpoints(client, cfg):
     mk(cfg, "m1", "1"); mk(cfg, "m2", "2")
-    assert [m["id"] for m in client.get("/api/train/models").json()["models"]] == ["m2", "m1"]
-    a = client.post("/api/train/models/active", json={"id": "m1"}).json()
-    assert a["id"] == "m1"
-    assert client.get("/api/train/models/m1").json()["active"] is True
-    assert client.delete("/api/train/models/m1").status_code == 409
+    r = client.get("/api/train/models").json()
+    assert [m["id"] for m in r["models"]] == ["m2", "m1"] and "active" not in r
+    assert client.get("/api/train/models/m1").json()["id"] == "m1"
+    assert client.post("/api/train/models/active", json={"id": "m1"}).status_code in (404, 405)   # activation is gone
     assert client.delete("/api/train/models/m2").json() == {"deleted": "m2"}
-    assert client.post("/api/train/models/active", json={"id": "zzz"}).status_code == 404
-    assert client.post("/api/train/models/active", json={"id": None}).json()["id"] is None
     assert client.get("/api/train/models/m2").status_code == 404
+    assert "active_model" not in client.get("/api/train/status").json()
+
+
+def test_train_ui_served(client):
+    r = client.get("/", follow_redirects=False)
+    assert r.status_code == 307 and r.headers["location"] == "/train/"
+    assert client.get("/train", follow_redirects=False).headers["location"] == "/train/"
+    r = client.get("/train/")
+    assert r.status_code == 200 and "train.js" in r.text and "app.js" not in r.text and r.headers["cache-control"] == "no-cache"
+    assert client.get("/train/trainlib.js").status_code == 200
 
 
 def test_dataset_endpoints(client, cfg):

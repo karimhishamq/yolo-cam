@@ -1,14 +1,13 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>YOLO26 Webcam</title><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="train.css"></head>
+<title>yolo-cam Detect</title><link rel="stylesheet" href="style.css"></head>
 <body>
 <header>
-  <nav class="tabs" role="tablist"><button id="tabDetect" class="tab on" role="tab" aria-selected="true">Detect</button><button id="tabTrain" class="tab" role="tab" aria-selected="false">Train</button></nav>
-  <button id="jobBadge" class="jobbadge" hidden title="Open the Train tab"></button>
-  <div id="detectCtl" class="ctl">
+  <b class="brand">Detect</b>
   <select id="cam" title="Camera"></select>
   <button id="startBtn">Start camera</button>
-  <span class="seg" id="modelSeg"><button id="mFast" class="on">COCO Fast (n)</button><button id="mAcc">COCO Accurate (s)</button><button id="mCustom" disabled title="No custom model is active. Teach an object in the Train tab.">Custom (none)</button></span>
+  <label>Model <select id="model" title="Model"><option value="fast">COCO Fast (n)</option><option value="accurate">COCO Accurate (s)</option></select></label>
+  <span id="modelTools" hidden><button id="importBtn" title="Install a model package (.zip) exported by the trainer">Import model</button><button id="removeBtn" hidden title="Remove the selected custom model from this detector">Remove</button><input id="importFile" type="file" accept=".zip,application/zip" hidden></span>
   <label>Conf <input id="conf" type="range" min="0.05" max="0.95" step="0.05" value="0.35"> <b id="confV">0.35</b></label>
   <label id="noPersonLbl"><input id="noPerson" type="checkbox" checked> Hide persons</label>
   <label>Brightness <input id="bright" type="range" min="0.6" max="2.5" step="0.1" value="1.4"> <b id="brightV">1.4</b></label>
@@ -16,19 +15,11 @@
   <label>Stability <select id="stab"><option value="off">Off</option><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select></label>
   <label><input id="mirror" type="checkbox" checked> Mirror</label>
   <span id="stats">FPS – · latency – · model –</span>
-  </div>
 </header>
 <div id="msg" class="msg"></div>
 <main id="viewDetect"><div id="stage"><video id="v" playsinline muted></video><canvas id="c"></canvas></div></main>
-<section id="viewTrain" hidden aria-label="Teach new objects"></section>
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 <script src="tracker.js"></script>
-<script src="trainlib.js"></script>
+<script src="detectlib.js"></script>
 <script src="app.js"></script>
-<script src="train-api.js"></script>
-<script src="train-charts.js"></script>
-<script src="train-record.js"></script>
-<script src="train-label.js"></script>
-<script src="train-train.js"></script>
-<script src="train.js"></script>
 </body></html>

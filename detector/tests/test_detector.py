@@ -1,8 +1,8 @@
 import sys, os
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import numpy as np
-from coco import COCO_NAMES
-from detector import letterbox, unletterbox, decode, to_tensor
+from app.coco import COCO_NAMES
+from app.detector import letterbox, unletterbox, decode, to_tensor
 
 
 def test_names():
@@ -54,7 +54,7 @@ def test_decode_raw_nms():
 
 # ---- segmentation: mask -> polygon ----
 import cv2
-import detector as D
+import app.detector as D
 
 
 def _proto_from_gt(gt, r, px, py, size=640, stride=4):

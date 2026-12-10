@@ -1,4 +1,4 @@
-/* Train tab: TRAIN step (settings, benchmark, estimate, dataset build, live dashboard) and RESULTS step (models, activate) */
+/* Train tab: TRAIN step (settings, benchmark, estimate, dataset build, live dashboard) and RESULTS step (models, export) */
 (function () {
   'use strict';
   var TU = TrainUI, L = TU.L, api = TU.api, h = TU.h, S = TU.S, TC = window.TrainCharts;
@@ -125,7 +125,7 @@
     if (!set.name) { set.__auto = true; } nameDefault();
     fld.name && fld.name.addEventListener('input', function () { set.__auto = false; });
     TU.put(root, h('div', { class: 'row sp' }, h('div', null, h('h2', { text: 'Train the model' }), h('p', { class: 'muted', text: 'The app builds a training set from your labelled frames (with extra augmented copies) and trains a small model on this computer. No cloud.' }))), err,
-      h('div', { class: 'card warn small' }, h('b', { text: 'Shared CPU: ' }), 'training uses most of the processor; the live Detect view runs about 50% slower while it trains (measured), and labelling cannot run at the same time. Training is safe to leave running - progress shows in the header.'),
+      h('div', { class: 'card warn small' }, h('b', { text: 'Shared CPU: ' }), 'training uses most of the processor; a detector on the same machine runs about 50% slower while it trains (measured), and labelling cannot run at the same time. Training is safe to leave running - progress shows in the header.'),
       objCard, prof, benchBox, estCard, h('div', { class: 'card' }, h('h3', { text: 'Heads-up about your data' }), warnBox), h('div', { class: 'row' }, startBtn, h('button', { class: 'btn', onclick: function () { TU.go('results'); } }, 'My trained models')));
     drawObjs(); drawWarn(); drawBench(null); loadEst();
     // benchmark job already running / last one
@@ -181,7 +181,7 @@
     var newBtn = h('button', { class: 'btn', id: 'newTrain', hidden: true, onclick: function () { S.jobId = null; TU.go('train'); } }, 'Set up another training');
     var resBtn = h('button', { class: 'btn pri', id: 'seeResults', hidden: true, onclick: function () { goResults(lastJob); } }, 'See the results');
     TU.put(actions, cancelBtn, resumeBtn, resBtn, newBtn);
-    var cpuWarn = h('div', { class: 'card warn small', id: 'cpuWarn' }, h('b', { text: 'Shared CPU: ' }), 'while training runs, the live Detect view is about 50% slower (measured) and labelling is paused. You can leave this page - progress stays in the header.');
+    var cpuWarn = h('div', { class: 'card warn small', id: 'cpuWarn' }, h('b', { text: 'Shared CPU: ' }), 'while training runs, a detector on the same machine is about 50% slower (measured) and labelling is paused. You can leave this page - progress stays in the header.');
     var charts = h('div', { class: 'charts' }, h('div', null, cvLoss, TC.legend([{ name: 'train box', color: '#2f7df6' }, { name: 'train seg', color: '#e5483a' }, { name: 'train cls', color: '#8a56d8' }, { name: 'val box', color: '#2f7df6', dash: 1 }, { name: 'val seg', color: '#e5483a', dash: 1 }])),
       h('div', null, cvMap, TC.legend([{ name: 'mask mAP50', color: '#1a9b4b' }, { name: 'mask mAP50-95', color: '#7fc98f' }, { name: 'box mAP50', color: '#e08a00' }, { name: 'box mAP50-95', color: '#f2c26b' }])));
     TU.put(root, h('div', { class: 'row sp' }, h('h2', { id: 'dTitle', text: 'Training' }), h('div', { class: 'row' }, pill, phaseTxt)), err, cpuWarn,
@@ -219,7 +219,7 @@
       resBtn.hidden = j.state !== 'done'; newBtn.hidden = active;
       done.textContent = '';
       if (j.state === 'done') {
-        TU.put(done, h('div', { class: 'card good', id: 'doneCard' }, h('b', { text: 'Training finished. ' }), 'The model is saved. Next: check the results and activate it.'));
+        TU.put(done, h('div', { class: 'card good', id: 'doneCard' }, h('b', { text: 'Training finished. ' }), 'The model is saved. Next: check the results and export it for a detector.'));
         if (!auto) auto = setTimeout(function () { if (!dead) goResults(j); }, 4000);
       } else if (!active) TU.put(done, h('div', { class: 'card warn' }, h('b', { text: 'Training ' + j.state + '. ' }), j.error ? String(j.error) + ' ' : '', canResume ? 'Press "Resume training" to continue from the last saved epoch.' : ''));
     }
@@ -242,33 +242,9 @@
   // ====================== RESULTS step ======================
   var MET = [['mAP50_mask', 'mAP50 (mask)'], ['mAP50_95_mask', 'mAP50-95 (mask)'], ['mAP50_box', 'mAP50 (box)'], ['mAP50_95_box', 'mAP50-95 (box)'], ['precision_mask', 'Precision (mask)'], ['recall_mask', 'Recall (mask)'], ['precision_box', 'Precision (box)'], ['recall_box', 'Recall (box)']];
   function metricVal(m, key) { if (!m) return null; if (m[key] != null) return m[key]; var alt = { mAP50_mask: ['metrics/mAP50(M)'], mAP50_95_mask: ['metrics/mAP50-95(M)'], mAP50_box: ['metrics/mAP50(B)'], mAP50_95_box: ['metrics/mAP50-95(B)'], precision_mask: ['metrics/precision(M)'], recall_mask: ['metrics/recall(M)'], precision_box: ['metrics/precision(B)'], recall_box: ['metrics/recall(B)'] }[key] || []; for (var i = 0; i < alt.length; i++) if (m[alt[i]] != null) return m[alt[i]]; return null; }
-  async function waitDetector(pred, ms) {
-    var t0 = Date.now();
-    while (Date.now() - t0 < ms) { try { var r = await fetch('/api/detector/info', { cache: 'no-store' }); if (r.ok) { var j = await r.json(); if (pred(j.custom)) return true; } } catch (e) { /* retry */ } await new Promise(function (r) { setTimeout(r, 1500); }); }
-    return false;
-  }
   TU.steps.results = { render: function (root) {
     var err = TU.errBox(), dead = false, list = h('div'), top = h('div'), sel = S.resultModel || null;
-    TU.put(root, h('div', { class: 'row sp' }, h('div', null, h('h2', { text: 'Results & models' }), h('p', { class: 'muted', text: 'Activate a model to use it in the Detect tab, or go back to the standard model.' }))), err, top, list);
-    var busyEl = h('div', { class: 'card', hidden: true, id: 'actBusy' });
-    TU.put(root, busyEl);
-    function busy(t) { busyEl.hidden = !t; busyEl.textContent = ''; if (t) TU.put(busyEl, TU.spinner(), t); }
-    async function activate(m) {
-      err.clear(); busy('Activating "' + m.name + '" - loading it into the live detector…');
-      try {
-        await api.setActive(m.id);
-        var ok = await waitDetector(function (c) { return c && c.id === m.id; }, 60000);
-        busy(null);
-        if (!ok) { err.show('The detector did not pick up the model within 60 s. It may still be loading - check the Detect tab in a moment.'); return TU.render(); }
-        S.resultModel = m.id; TU.persist();
-        try { await YC.ensureCamera(); } catch (e) { /* user can press Start camera */ }
-        await YC.pollInfo(); YC.useCustom(); YC.showTab('detect'); YC.toast('Custom model "' + m.name + '" is live. Switch back any time with the model buttons.');
-      } catch (e) { busy(null); err.show(e); }
-    }
-    async function backToCoco() {
-      err.clear(); busy('Switching back to the standard COCO model…');
-      try { await api.setActive(null); await waitDetector(function (c) { return !c; }, 30000); busy(null); if (window.YC) { await YC.pollInfo(); YC.useCoco(); } TU.toast('Back to the standard model (COCO).'); TU.render(); } catch (e) { busy(null); err.show(e); }
-    }
+    TU.put(root, h('div', { class: 'row sp' }, h('div', null, h('h2', { text: 'Results & models' }), h('p', { class: 'muted', text: 'Export a model as a package (model.onnx + manifest.json) and install it on a detector. The trainer never changes a running detector by itself.' }))), err, top, list);
     function metricsCard(m, prev) {
       var rows = MET.filter(function (r) { return metricVal(m.metrics, r[0]) != null; });
       var card = h('div', { class: 'card', id: 'resultCard' }, h('div', { class: 'row sp' }, h('h3', { text: 'Result: ' + m.name }), h('span', { class: 'pill info', text: 'best epoch ' + (m.best_epoch || '?') + ' · ' + L.fmtDur(m.seconds) })));
@@ -284,10 +260,12 @@
     }
     (async function () {
       var r; try { r = await api.models(); } catch (e) { err.show(e); return; }
-      if (dead) return; var ms = r.models || [], active = r.active && r.active.id;
+      if (dead) return; var ms = r.models || [];
       top.textContent = '';
-      if (active) TU.put(top, h('div', { class: 'card good row sp', id: 'activeBanner' }, h('span', null, 'Active custom model: ', h('b', { text: (r.active.name || active) }), ' (' + (r.active.classes || []).join(', ') + ')'), h('button', { class: 'btn', id: 'backCoco', onclick: backToCoco }, 'Back to standard model')));
-      else TU.put(top, h('div', { class: 'card small muted', text: 'The standard COCO model is active.' }));
+      TU.put(top, h('details', { class: 'card small', id: 'installHelp' }, h('summary', { text: 'How to use an exported model on a detector' }),
+        h('p', { text: 'Export downloads one .zip package. It contains only model.onnx and manifest.json (classes, input size, metrics, checksum) - never the training checkpoint or any of your images.' }),
+        h('p', { text: 'Detector UI: press "Import model" and pick the .zip (if import is enabled on that detector). Support CLI on the detector host:' }),
+        h('pre', { class: 'log', text: 'docker exec -i yolo-cam-detector python -m app.install_model - < yolo-cam-model-<name>-<version>.zip' })));
       var cur = ms.filter(function (m) { return m.id === sel; })[0] || ms[0];
       if (cur) { var idx = ms.indexOf(cur), prev = ms[idx + 1] || null; TU.put(top, metricsCard(cur, prev)); }
       list.textContent = '';
@@ -296,9 +274,9 @@
         h('thead', null, h('tr', null, ['Name', 'Created', 'mAP50 (mask)', 'Size', 'Input', 'Classes', ''].map(function (x) { return h('th', { text: x }); }))),
         h('tbody', null, ms.map(function (m) {
           var map = metricVal(m.metrics, 'mAP50_mask'); if (map == null) map = metricVal(m.metrics, 'mAP50_box');
-          return h('tr', { 'data-mid': m.id }, h('td', null, h('b', { text: m.name }), m.active ? h('span', { class: 'pill ok', style: { marginLeft: '6px' }, text: 'ACTIVE' }) : null), h('td', { text: (m.created || '').replace('T', ' ').slice(0, 16) }), h('td', { text: f2(map) }), h('td', { text: L.fmtBytes(m.onnx_bytes) }), h('td', { text: m.imgsz + ' px' }), h('td', { text: (m.classes || []).join(', ') }),
-            h('td', null, h('div', { class: 'row' }, m.active ? null : h('button', { class: 'btn pri sm act', onclick: function () { activate(m); } }, 'Activate'),
-              h('button', { class: 'btn danger sm', disabled: m.active, title: m.active ? 'Switch to another model first' : '', onclick: async function () { if (await TU.confirm('Delete model "' + m.name + '"?', 'Delete', true)) { try { await api.deleteModel(m.id); if (S.resultModel === m.id) S.resultModel = null; TU.render(); } catch (e) { err.show(e); } } } }, 'Delete'))));
+          return h('tr', { 'data-mid': m.id }, h('td', null, h('b', { text: m.name })), h('td', { text: (m.created || '').replace('T', ' ').slice(0, 16) }), h('td', { text: f2(map) }), h('td', { text: L.fmtBytes(m.onnx_bytes) }), h('td', { text: m.imgsz + ' px' }), h('td', { text: (m.classes || []).join(', ') }),
+            h('td', null, h('div', { class: 'row' }, h('a', { class: 'btn pri sm exp', href: api.exportUrl(m.id), download: '', title: 'Download the model package (.zip) to install on a detector', onclick: function () { TU.toast('Exporting "' + m.name + '"… the download starts in a moment.'); } }, 'Export'),
+              h('button', { class: 'btn danger sm', onclick: async function () { if (await TU.confirm('Delete model "' + m.name + '"?', 'Delete', true)) { try { await api.deleteModel(m.id); if (S.resultModel === m.id) S.resultModel = null; TU.render(); } catch (e) { err.show(e); } } } }, 'Delete'))));
         })))));
     })();
     return function () { dead = true; };

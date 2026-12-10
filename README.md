@@ -2,26 +2,48 @@
 
 Browser webcam -> YOLO26 object detection (CPU, ONNX Runtime) with boxes + names drawn on an overlay canvas.
 
+## Modules
+Two independent modules, each with its own API, UI, image and data volume. There is **no runtime connection** between them: the only contract is an exported **model package** (zip: `model.onnx` + `manifest.json`). Details: [docs/architecture.md](docs/architecture.md).
+
+| Module | What | UI | API | Port (127.0.0.1 only) |
+|---|---|---|---|---|
+| **detector** (`detector/`) | onnxruntime CPU inference, COCO Fast/Accurate + installed custom models. The only thing customers receive. | `/detect/` | `/api/detect/{ws,models,info,health}` (+ temporary `models/import`, `DELETE models/{id}`) | `DETECT_PORT` |
+| **trainer** (`trainer/`) | record, label (SAM2), train YOLO26-seg on CPU, **export** model packages. Company only. | `/train/` | `/api/train/*` | `TRAIN_PORT` |
+
 ## Run / stop
-- Windows: `.\up.ps1` (picks a random free port, writes it to `.env`, builds, waits for healthy, prints URL). Stop: `.\down.ps1`
-- Linux: `./up.sh` / `./down.sh`
-- Plain `docker compose up -d --build` uses port 18080 if `.env` has no PORT. Only `127.0.0.1:PORT` is published.
-- First build downloads torch/ultralytics (export stage, not shipped) and takes a while.
+- Customer (detector only): Windows `.\up.ps1`, Linux `./up.sh` -> prints `http://localhost:<DETECT_PORT>/detect/`.
+- Company (trainer + detector): `.\up.ps1 -Company` / `./up.sh company`.
+- Stop: `.\down.ps1` / `./down.sh` (stops all profiles; volumes `detector-data` / `trainer-data` are kept).
+- The scripts pick random free ports and write them to `.env` (other `.env` settings are kept). Plain compose: `docker compose up -d --build` (detector, port 18081) or `docker compose --profile company up -d --build` (also trainer 18082).
+- First build downloads torch/ultralytics (export stage, not shipped in the detector) and takes a while.
 
-## Architecture
-- **gateway** (caddy:2): serves `gateway/web` (plain HTML/JS, no CDN) and proxies `/ws` to the detector.
-- **detector** (python:3.11-slim + onnxruntime/numpy/opencv-headless/websockets): loads `fast.onnx` (yolo26n) and `accurate.onnx` (yolo26s). Models are exported to ONNX (640, NMS-free end-to-end head, output [1,300,6]) in a throwaway build stage. Raw [4+nc,anchors] output is also supported (decode + NMS).
-- Protocol: client sends JSON `{"type":"config","model":"fast|accurate","conf":0.35}` and binary JPEG frames, one at a time (next frame after each reply). Server replies `{w,h,ms,model,dets:[{x1,y1,x2,y2,conf,cls,name}]}` in original pixels.
-- Internal network, read-only root FS, tmpfs, detector mem limit 2g, healthchecks, restart unless-stopped.
+## Detector
+- python:3.11-slim + onnxruntime/numpy/opencv-headless + FastAPI/uvicorn (no torch). Loads `fast.onnx` (yolo26n-seg) and `accurate.onnx` (yolo26s-seg), exported to ONNX (640, NMS-free end-to-end head) in a throwaway build stage. Raw [4+nc,anchors] output is also supported (decode + NMS).
+- Protocol (`/api/detect/ws`): client sends JSON `{"type":"config","model":"fast|accurate|custom|custom:<id>","conf":0.35,"exclude":[0]}` and binary JPEG frames, one at a time (next frame after each reply). Reply `{w,h,ms,model,dets:[{x1,y1,x2,y2,conf,cls,name,poly}]}` in original pixels; custom models add `model:"custom", model_id, classes`. `exclude` (COCO ids) applies to COCO models only. `custom` = newest installed custom model.
+- `GET /api/detect/models` lists COCO Fast/Accurate and every installed custom model (id `custom:<id>`, name, version, classes, imgsz, installed); the Detect UI model selector is built from it (polled every 10 s).
+- Custom models live in the detector's own volume (`DETECTOR_DATA`, default `/data`): `/data/models/<id>/{model.onnx,manifest.json,install.json}`. Several can be installed; each connection picks one.
+- Installing a model package:
+  - Support CLI (always available): `docker exec -i yolo-cam-detector python -m app.install_model - < package.zip` (also `--list`, `--remove <id>`, `--replace`).
+  - **Temporary** Detect UI button "Import model" / `POST /api/detect/models/import` (raw zip body or multipart field `file`, max 200 MB) and a "Remove" control / `DELETE /api/detect/models/{id}` (built-in COCO models cannot be removed). Same validation + atomic install code as the CLI. Controlled by env **`DETECTOR_ALLOW_IMPORT`** (default `1`; `0` -> both endpoints return 403 and the UI hides the controls). It exists until the remote update service arrives; customer builds can switch it off.
+  - **There is no authentication yet**: anyone who can reach the detector port can import or remove models. Keep the port published on 127.0.0.1 / trusted networks only.
+- Read-only root FS, tmpfs `/tmp`, `cap_drop: ALL`, no-new-privileges, non-root (uid 10001), mem limit 2g, healthcheck on `/api/detect/health`.
 
-## Switching models
-Change `FAST_WEIGHTS` / `ACCURATE_WEIGHTS` build args in `detector/Dockerfile` (e.g. yolo11n.pt / yolo11s.pt), then rebuild. Live switching is the Fast/Accurate buttons.
+## Trainer
+Record an object, click once to outline it, let SAM2 label the rest, train locally on CPU, then **Export** the model package from the Results table and install it on a detector (see above). Contract and API: [docs/train-spec.md](docs/train-spec.md); measured CPU speeds: [docs/train-benchmark.md](docs/train-benchmark.md).
+- Torch threads default to the CPUs the container can really use (`TORCH_THREADS` to use fewer). There is no hard `cpus:` limit in compose any more (it failed on machines with fewer cores); add one in a `compose.override.yaml` if you want to cap CPU time.
+- The Ultralytics fonts are baked into the image (training works offline).
+
+## Switching built-in models
+Change `FAST_WEIGHTS` / `ACCURATE_WEIGHTS` build args in `detector/Dockerfile` (e.g. yolo11n.pt / yolo11s.pt), then rebuild.
 
 ## Tests
-`docker build --target test ./detector` (pytest, not in runtime image). E2E/benchmark: `python tests/e2e.py <port>` (needs `websockets`).
+- Detector: `docker build --target test ./detector` (pytest: inference, server/WS, registry, installer, import). Locally: `cd detector && python -m pytest tests` with `requirements.txt` + `requirements-dev.txt`.
+- Trainer: `docker build --target test ./trainer` (pytest, no torch needed).
+- JS (node, no npm): `node --test detector/tests/web/tracker.test.js detector/tests/web/detectlib.test.js trainer/tests/web/trainlib.test.js`.
+- E2E/benchmark: `python tests/e2e.py <DETECT_PORT>` (needs `websockets`).
 
 ## Troubleshooting
-- Camera blocked: allow it in the browser; use **http://localhost:PORT** (secure context), not a LAN IP.
+- Camera blocked: allow it in the browser; use **http://localhost:<port>** (secure context), not a LAN IP.
 - "No camera" / "in use": close other apps using the webcam.
 - Docker hangs on Windows: use the `fix-docker-service` skill.
 
@@ -39,7 +61,7 @@ The detector uses Ultralytics YOLO26 **segmentation** models (`yolo26n-seg` = Fa
 
 ## Stability (temporal tracker)
 
-Header select **Stability**: Off / Low / Medium (default) / High. Off = raw per-reply drawing. Otherwise `gateway/web/tracker.js` (client-side only) smooths the overlay:
+Header select **Stability**: Off / Low / Medium (default) / High. Off = raw per-reply drawing. Otherwise `detector/web/tracker.js` (client-side only) smooths the overlay:
 
 - **Hysteresis**: the browser asks the server for a lower confidence (`slider x low-factor`, min 0.05). An object is shown only once its track has enough hits in its last 3 frames (1/2/3 for Low/Medium/High) and smoothed confidence >= slider; it stays shown while smoothed confidence >= slider x 0.75/0.6/0.5. The slider is therefore still the "show" threshold.
 - Greedy IoU association, decayed class voting (label switches only if another class leads by 30%), EMA confidence.
@@ -47,18 +69,15 @@ Header select **Stability**: Off / Low / Medium (default) / High. Off = raw per-
 - Box and 64-point resampled polygon are smoothed with time-based EMA (tau 50/90/150 ms, faster on large motion) and redrawn every animation frame.
 - Model change / camera stop resets tracks. Choice is saved in localStorage.
 
-JS tests (no npm): `docker run --rm -v ${PWD}/gateway:/g:ro node:22-alpine node --test /g/tests/tracker.test.js`
+JS tests (no npm): `docker run --rm -v ${PWD}/detector:/d:ro node:22-alpine node --test /d/tests/web/tracker.test.js /d/tests/web/detectlib.test.js`
 
 ## Debug / replay (flicker analysis)
-Open `http://localhost:<PORT>/?debug=1`: a small overlay shows raw detections, shown tracks and overlay transitions/min, plus a **Record 20s** button that downloads `yolo-cam-rec-*.json` (raw WebSocket replies with timestamps and the slider/model/stability settings). Replay a recording through the tracker offline (metrics: visibility transitions raw vs tracked, track churn, duplicates, label flips, jitter, lag, presence):
+Open `http://localhost:<DETECT_PORT>/detect/?debug=1`: a small overlay shows raw detections, shown tracks and overlay transitions/min, plus a **Record 20s** button that downloads `yolo-cam-rec-*.json` (raw WebSocket replies with timestamps and the slider/model/stability settings). Replay a recording through the tracker offline (metrics: visibility transitions raw vs tracked, track churn, duplicates, label flips, jitter, lag, presence):
 
 ```powershell
-docker run --rm -v C:\Users\moata\yolo-cam\gateway:/g:ro -v <folder-with-recording>:/r:ro node:22-alpine node /g/tests/eval/replay.js /r/yolo-cam-rec-123.json
+docker run --rm -v ${PWD}\detector:/d:ro -v <folder-with-recording>:/r:ro node:22-alpine node /d/tools/eval/replay.js /r/yolo-cam-rec-123.json
 ```
-Options: `--stab low|medium|high`, `--thr 0.35,0.5`, `--ex 0|none|both`, `--tracker <path>` to compare another tracker.js. `gateway/tests/eval/rec.py` records a video file through the live detector the same way (python + cv2 + websockets; see its header).
-
-## Teach the app new objects (Train tab)
-Record an object, click once to outline it, let SAM2 label the rest, train locally on CPU and activate the custom model. Contract and API: [docs/train-spec.md](docs/train-spec.md); measured CPU speeds: [docs/train-benchmark.md](docs/train-benchmark.md).
+Options: `--stab low|medium|high`, `--thr 0.35,0.5`, `--ex 0|none|both`, `--tracker <path>` to compare another tracker.js. `detector/tools/eval/rec.py` records a video file through the live detector the same way (python + cv2 + websockets; see its header).
 
 ## Agent skill
 `skills/yolo-cam-train/SKILL.md` is the project skill used while building the Train feature (architecture, file map, rebuild rules, pitfalls). To use it, copy the folder into your agent's skills directory.

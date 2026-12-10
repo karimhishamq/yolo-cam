@@ -1,5 +1,5 @@
 const test = require('node:test'), assert = require('node:assert');
-const T = require('../web/tracker.js');
+const T = require('../../web/tracker.js');
 let seed = 12345; const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
 const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd());
 const det = (x, y, conf, cls = 39, poly = null, s = 100) => ({ x1: x, y1: y, x2: x + s, y2: y + s, conf, cls, name: 'c' + cls, poly });

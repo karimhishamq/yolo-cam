@@ -3,13 +3,15 @@ import asyncio
 import json
 import re
 import time
+from pathlib import Path
 from typing import Literal, Optional
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import dataset, pipeline_api, registry, resources
+from . import dataset, export, pipeline_api, registry, resources
 from .samclient import SamServer
 from .store import Store
 from .config import Config
@@ -19,6 +21,7 @@ from .util import slug
 
 BASES = ("yolo26n-seg.pt", "yolo26s-seg.pt")
 ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+WEB_DIR = Path(__file__).resolve().parent.parent / "web"      # Train UI (served at /train/)
 
 
 class TrainRequest(BaseModel):
@@ -42,11 +45,7 @@ class BenchRequest(BaseModel):
     images: int = Field(32, ge=8, le=128)
 
 
-class ActiveRequest(BaseModel):
-    id: Optional[str] = None
-
-
-def create_app(cfg: Config | None = None, worker_cmd=None, sam_cmd=None) -> FastAPI:
+def create_app(cfg: Config | None = None, worker_cmd=None, sam_cmd=None, web_dir: Path | None = None) -> FastAPI:
     cfg = cfg or Config.from_env()
     jm = JobManager(cfg, worker_cmd=worker_cmd)
     sam = SamServer(cfg, cmd=sam_cmd)
@@ -74,7 +73,7 @@ def create_app(cfg: Config | None = None, worker_cmd=None, sam_cmd=None) -> Fast
     def status():
         lim, use = resources.cgroup_mem_mb()
         b = load_benchmark(cfg)
-        return {"active_job": jm.active_id(), "active_model": registry.get_active(cfg),
+        return {"active_job": jm.active_id(), "cpus": resources.available_cpus(),
                 "free_mem_mb": resources.free_memory_mb(), "cgroup_limit_mb": lim, "cgroup_used_mb": use,
                 "free_disk_mb": round(resources.free_disk_mb(cfg.data)), "threads": cfg.threads,
                 "benchmark": {"measured": bool(b), "created": b and b.get("created")}, "keep_models": cfg.keep_models, "sam": sam.status()}
@@ -181,14 +180,18 @@ def create_app(cfg: Config | None = None, worker_cmd=None, sam_cmd=None) -> Fast
     # ---- registry ----
     @app.get("/api/train/models")
     def models():
-        return {"models": registry.list_models(cfg), "active": registry.get_active(cfg), "keep": cfg.keep_models}
+        return {"models": registry.list_models(cfg), "keep": cfg.keep_models}
 
-    @app.post("/api/train/models/active")
-    def set_active(req: ActiveRequest):
+    @app.get("/api/train/models/{mid}/export")
+    def export_model(mid: str):
+        """Download the model PACKAGE (model.onnx + manifest.json) to install on a detector. Never best.pt or images."""
         try:
-            return registry.set_active(cfg, req.id)
+            data, man = export.build_package(cfg, mid)
         except registry.NotFound:
             raise HTTPException(404, "model not found")
+        return Response(data, media_type="application/zip", headers={
+            "Content-Disposition": f'attachment; filename="{export.filename(man)}"', "Cache-Control": "no-store",
+            "X-Model-Sha256": man["sha256"]})
 
     @app.get("/api/train/models/{mid}")
     def get_model(mid: str):
@@ -203,10 +206,27 @@ def create_app(cfg: Config | None = None, worker_cmd=None, sam_cmd=None) -> Fast
             registry.delete_model(cfg, mid)
         except registry.NotFound:
             raise HTTPException(404, "model not found")
-        except registry.Conflict as e:
-            return err(409, str(e))
         return {"deleted": mid}
 
+    # ---- Train UI ----
+    @app.get("/", include_in_schema=False)
+    def root():
+        return RedirectResponse("/train/", status_code=307)
+
+    @app.get("/train", include_in_schema=False)
+    def train_noslash():
+        return RedirectResponse("/train/", status_code=307)
+
+    @app.middleware("http")
+    async def no_cache_ui(request, call_next):
+        resp = await call_next(request)
+        if request.url.path.startswith("/train/"):
+            resp.headers["Cache-Control"] = "no-cache"      # always revalidate: UI updates must not need a hard reload
+        return resp
+
+    web = web_dir or WEB_DIR
+    if web.is_dir():
+        app.mount("/train", StaticFiles(directory=str(web), html=True), name="train-ui")
     return app
 
 

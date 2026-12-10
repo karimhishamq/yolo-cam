@@ -61,7 +61,7 @@
     benchmark: function (body) { return req('POST', '/benchmark', body); },
     startTrain: function (body) { return req('POST', '/jobs', body); },
     models: function () { return req('GET', '/models'); },
-    setActive: function (id) { return req('POST', '/models/active', { id: id }); },
+    exportUrl: function (id) { return BASE + '/models/' + encodeURIComponent(id) + '/export'; },
     deleteModel: function (id) { return req('DELETE', '/models/' + encodeURIComponent(id)); }
   };
 

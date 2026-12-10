@@ -106,3 +106,23 @@ def preflight(cfg, imgsz, batch, bench=None, force=False) -> dict:
     return {"ok": not errors, "errors": errors, "warnings": warnings,
             "free_mem_mb": None if free is None else round(free), "est_need_mb": round(need),
             "free_disk_mb": round(disk), "measured": bool(bench and bench.get("rows"))}
+
+
+def available_cpus() -> int:
+    """CPUs this process may really use: min(affinity/cpuset, cgroup CPU quota). Never fails, never < 1.
+    (A compose `cpus:` limit is a CFS quota, which os.cpu_count() does not see.)"""
+    try:
+        n = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        n = os.cpu_count() or 1
+    for path in ("/sys/fs/cgroup/cpu.max",):                  # cgroup v2: "<quota> <period>" or "max <period>"
+        try:
+            q, p = Path(path).read_text().split()[:2]
+            if q != "max" and int(p) > 0:
+                n = min(n, max(1, -(-int(q) // int(p))))
+        except (OSError, ValueError):
+            pass
+    q, p = _read_int("/sys/fs/cgroup/cpu/cpu.cfs_quota_us"), _read_int("/sys/fs/cgroup/cpu/cpu.cfs_period_us")   # cgroup v1
+    if q and q > 0 and p:
+        n = min(n, max(1, -(-q // p)))
+    return max(1, n)

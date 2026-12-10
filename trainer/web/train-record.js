@@ -9,14 +9,13 @@
 
   TU.steps.record = { render: function (root) {
     var o = TU.obj(), role = S.role === 'val' ? 'val' : 'train', sess = sessionOf(o, role);
-    var err = TU.errBox(), state = 'idle', aborted = false, startedCam = false, timers = [];
+    var err = TU.errBox(), state = 'idle', aborted = false, timers = [];
     var pv = h('video', { playsinline: true, muted: true, class: 'mirror', 'aria-label': 'Camera preview' }); pv.muted = true;
     var coach = h('div', { class: 'coach', text: '' }), count = h('div', { class: 'count', hidden: true }), ph = h('div', { class: 'ph', text: 'Starting the camera…' });
     var hint = h('span', { class: 'hint', hidden: true }), fc = h('b', { text: '0 frames' }), tl = h('span', { text: '' });
     var pbar = TU.bar('mini'), upbar = TU.bar('green'), upl = h('div', { class: 'small muted', text: '' });
     var box = h('div', { class: 'rec', id: 'recBox' }, pv, coach, ph, count, h('div', { class: 'hud' }, h('span', { id: 'recDot', hidden: true }, h('span', { class: 'dot' }), 'REC'), fc, tl, pbar, hint));
-    pv.style.setProperty('--b', localStorage.getItem('yc_bright') || '1.4');
-    var recBtn = h('button', { class: 'btn pri big', id: 'recStart', disabled: true, onclick: begin }, 'Start recording (' + cfg.recSeconds + ' s)');
+        var recBtn = h('button', { class: 'btn pri big', id: 'recStart', disabled: true, onclick: begin }, 'Start recording (' + cfg.recSeconds + ' s)');
     var stopBtn = h('button', { class: 'btn', id: 'recStop', hidden: true, onclick: function () { endEarly = true; } }, 'Stop early');
     var endEarly = false;
 
@@ -25,12 +24,21 @@
       recBtn.hidden = s !== 'idle' && s !== 'error'; stopBtn.hidden = !rec;
       box.querySelector('#recDot').hidden = !rec; coach.textContent = rec ? L.coachTip(0) : (s === 'idle' ? 'Get the object ready. ' + (role === 'val' ? 'Go to a DIFFERENT background.' : 'Hold it in front of the camera.') : coach.textContent);
     }
-    async function camera() {
+    // own camera (no Detect page to borrow it from); picker + brightness live here too
+    var camSel = h('select', { id: 'recCam', 'aria-label': 'Camera', onchange: function () { camera(camSel.value); } });
+    var brIn = h('input', { type: 'range', min: '0.6', max: '2.5', step: '0.1', id: 'recBright', 'aria-label': 'Brightness' }), brV = h('b');
+    function setBright(x) { brIn.value = x; brV.textContent = (+x).toFixed(1); pv.style.setProperty('--b', x); try { localStorage.setItem('yc_bright', x); } catch (e) { /* ignore */ } }
+    brIn.addEventListener('input', function () { setBright(parseFloat(brIn.value)); });
+    setBright(parseFloat(localStorage.getItem('yc_bright') || '1.4'));
+    async function camera(deviceId) {
+      recBtn.disabled = true; ph.hidden = false; ph.textContent = 'Starting the camera…';
       try {
-        startedCam = !YC.running; await YC.ensureCamera();
-        if (!YC.stream) throw new Error('No camera stream. Check the camera permission and press Start camera on the Detect tab first.');
-        pv.srcObject = YC.stream; await pv.play(); ph.hidden = true; recBtn.disabled = false; uiState('idle');
-      } catch (e) { ph.textContent = 'Camera not available: ' + (e.message || e) + ' Allow camera access, then press Retry.'; TU.put(ph, h('div', null, h('button', { class: 'btn', onclick: function () { ph.textContent = 'Starting the camera…'; camera(); } }, 'Retry'))); }
+        var st = await TU.camera.start(deviceId);
+        if (aborted) { TU.camera.stop(); return; }
+        pv.srcObject = st; await pv.play(); ph.hidden = true; recBtn.disabled = false; uiState('idle');
+        var cams = await TU.camera.list(), cur = TU.camera.current();
+        camSel.textContent = ''; cams.forEach(function (c) { TU.put(camSel, h('option', { value: c.id, text: c.label })); }); if (cur) camSel.value = cur;
+      } catch (e) { ph.textContent = (e.message || String(e)) + ' '; TU.put(ph, h('div', null, h('button', { class: 'btn', onclick: function () { camera(); } }, 'Retry'))); }
     }
     async function begin() {
       err.clear(); recBtn.disabled = true; aborted = false; endEarly = false;
@@ -58,7 +66,7 @@
         function capture() {
           if (aborted || !pv.videoWidth || captured + pending >= 400) return;
           var sz = L.fitSize(pv.videoWidth, pv.videoHeight, 960); grab.width = sz.w; grab.height = sz.h;
-          gx.filter = 'brightness(' + bright + ')'; gx.drawImage(pv, 0, 0, sz.w, sz.h);   // same brightness the detector sees on the Detect tab
+          gx.filter = 'brightness(' + bright + ')'; gx.drawImage(pv, 0, 0, sz.w, sz.h);   // same brightness filter the Detect UI applies before sending frames
           var t = Math.round(performance.now() - t0); pending++;
           if (captured % 3 === 0) {
             sx.drawImage(pv, 0, 0, 64, 48); var d = sx.getImageData(0, 0, 64, 48).data, g = new Uint8Array(64 * 48), sum = 0;
@@ -104,12 +112,13 @@
     if (role === 'val') TU.put(root, h('div', { class: 'card warn small', text: 'Use a different place and background than session 1 (different table, wall, lighting). This is how the app checks honestly whether it learned the object and not the background. You can skip it, but then the scores will look better than they really are.' }));
     if (info && sess.state === 'finished') { TU.put(root, info); return function () {}; }
     if (info) TU.put(root, info);
-    TU.put(root, box, h('div', { class: 'row' }, recBtn, stopBtn, h('span', { class: 'small muted', text: 'About ' + cfg.fps + ' pictures per second for ' + cfg.recSeconds + ' seconds. No audio is recorded. Keep only this object in view.' })), h('div', { class: 'card' }, upbar, upl));
+    TU.put(root, h('div', { class: 'row', style: { marginBottom: '8px' } }, h('label', { class: 'row small' }, 'Camera ', camSel), h('label', { class: 'row small', title: 'Match the brightness setting of the detector that will use the model' }, 'Brightness ', brIn, brV)),
+      box, h('div', { class: 'row' }, recBtn, stopBtn, h('span', { class: 'small muted', text: 'About ' + cfg.fps + ' pictures per second for ' + cfg.recSeconds + ' seconds. No audio is recorded. Keep only this object in view.' })), h('div', { class: 'card' }, upbar, upl));
     upbar.set(0, 'uploaded 0 / 0');
     camera();
     return function () {
       aborted = true; timers.forEach(clearInterval); pv.srcObject = null;
-      if (startedCam && window.YC) YC.stopCamera();
+      TU.camera.stop();     // the camera light goes off as soon as the Record step is left
     };
   } };
 

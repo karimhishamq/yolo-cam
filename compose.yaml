@@ -1,3 +1,7 @@
+# Two independent modules, no shared volume, no runtime link (the only contract is an exported model package):
+#   customer (detector only):     docker compose up -d --build                       -> http://localhost:${DETECT_PORT}/detect/
+#   company (trainer + detector): docker compose --profile company up -d --build     -> also /train/
+# up.ps1 / up.sh pick free ports and do this for you (add -Company / "company").
 name: yolo-cam
 services:
   detector:
@@ -12,10 +16,17 @@ services:
     mem_limit: 2g
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    environment:
+      # Temporary UI/API model import (until the remote update service exists). "0" = off: 403 + no button.
+      # There is NO auth: keep the port on 127.0.0.1 / trusted networks.
+      DETECTOR_ALLOW_IMPORT: ${DETECTOR_ALLOW_IMPORT:-1}
     volumes:
-      - yolo-data:/data:ro   # custom model registry (read-only): /data/models/active.json
+      - detector-data:/data          # this detector's own registry of installed custom models
+    ports:
+      - "127.0.0.1:${DETECT_PORT:-18081}:8765"
     networks: [internal]
   trainer:
+    profiles: [company]
     build:
       context: ./trainer
       target: runtime
@@ -25,34 +36,20 @@ services:
     read_only: true
     tmpfs: [/tmp]
     mem_limit: 4g
-    cpus: 6.0
+    # No hard `cpus:` limit: compose refuses to start when it exceeds the host's CPU count. Torch threads default to the
+    # CPUs the container can really use (affinity / cgroup quota); set TORCH_THREADS to use fewer. To cap CPU time, add
+    # `cpus: N` (N <= your core count) in a compose.override.yaml.
     environment:
-      TORCH_THREADS: "6"
+      TORCH_THREADS: ${TORCH_THREADS:-}
     volumes:
-      - yolo-data:/data
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    networks: [internal]
-  gateway:
-    build:
-      context: ./gateway
-    image: yolo-cam-gateway:latest
-    container_name: yolo-cam-gateway
-    restart: unless-stopped
-    read_only: true
-    tmpfs: [/data, /config, /tmp]
-    depends_on:
-      detector:
-        condition: service_healthy
+      - trainer-data:/data
     ports:
-      - "127.0.0.1:${PORT:-18080}:8080"
-    user: "10001:10001"
-    mem_limit: 256m
+      - "127.0.0.1:${TRAIN_PORT:-18082}:8800"
     cap_drop: [ALL]
-    cap_add: [NET_BIND_SERVICE]   # caddy binary carries this file capability; exec fails without it in the bounding set
     security_opt: ["no-new-privileges:true"]
     networks: [internal]
 networks:
   internal: {}
 volumes:
-  yolo-data: {}
+  detector-data: {}
+  trainer-data: {}

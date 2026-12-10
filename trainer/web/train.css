@@ -69,3 +69,4 @@ pre.log{background:#101418;color:#c9d4e0;padding:10px;border-radius:6px;max-heig
 .ctab{display:inline-flex;gap:0;margin:0 0 10px}.ctab button{border-radius:0}.ctab button:first-child{border-radius:6px 0 0 6px}.ctab button:last-child{border-radius:0 6px 6px 0}.ctab .on{background:#2f7df6;color:#fff;border-color:#2f7df6}
 img.contact{width:100%;max-width:960px;border-radius:6px;display:block}
 .grid img.pend{opacity:.28}.grid img.fin{outline:2px solid #1a9b4b;outline-offset:-2px}
+a.btn{text-decoration:none;display:inline-block}a.btn:not(.pri){color:#1b1f24}

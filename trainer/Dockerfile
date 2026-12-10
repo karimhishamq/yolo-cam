@@ -2,7 +2,7 @@
 # --- base: torch(CPU) + ultralytics + API deps + weights baked at build time ---
 FROM python:3.11.15-slim AS base
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_NO_CACHE_DIR=1 \
-    YOLO_CONFIG_DIR=/tmp/Ultralytics WEIGHTS_DIR=/weights DATA_DIR=/data
+    YOLO_CONFIG_DIR=/tmp/Ultralytics WEIGHTS_DIR=/weights DATA_DIR=/data MPLCONFIGDIR=/tmp/matplotlib
 RUN apt-get update && apt-get install -y --no-install-recommends libxcb1 libgl1 libglib2.0-0 libgomp1 && rm -rf /var/lib/apt/lists/*
 RUN pip install ultralytics==8.4.226 onnx==1.23.2 onnxslim==0.1.99 opencv-python-headless==4.10.0.84 \
     fastapi==0.115.6 "uvicorn[standard]==0.34.0" python-multipart==0.0.20 pyyaml \
@@ -21,8 +21,46 @@ for w, must in (("yolo26n-seg.pt", 1), ("yolo26s-seg.pt", 1), ("sam2.1_t.pt", 1)
     assert os.path.exists("/weights/" + w) or not must
 EOF
 RUN chmod -R a+rX /weights
+# Fonts baked in: Ultralytics check_font() (called by check_det_dataset at every training/benchmark start) otherwise
+# downloads Arial*.ttf at runtime into YOLO_CONFIG_DIR (a tmpfs) and fails offline. In 8.4.226 check_font accepts any
+# font in matplotlib's font list whose path contains the name; matplotlib scans /usr/share/fonts recursively.
+# MPLCONFIGDIR=/tmp/matplotlib: matplotlib's font cache needs a writable dir on the read-only rootfs.
+# Retries + a second source: github.com release downloads are refused intermittently on some networks.
+RUN mkdir -p /usr/share/fonts/truetype/ultralytics && python - <<EOF
+import os, time, urllib.request
+from ultralytics.utils import ASSETS_URL
+dst = "/usr/share/fonts/truetype/ultralytics"
+for f in ("Arial.ttf", "Arial.Unicode.ttf"):
+    last = None
+    for attempt in range(4):
+        for base in (ASSETS_URL, "https://ultralytics.com/assets"):
+            try:
+                urllib.request.urlretrieve(f"{base}/{f}", f"{dst}/{f}.part")
+                assert os.path.getsize(f"{dst}/{f}.part") > 100_000, "truncated download"
+                os.replace(f"{dst}/{f}.part", f"{dst}/{f}")
+                print(f, "from", base, flush=True)
+                break
+            except Exception as e:
+                last = e
+                print("font download failed:", base, f, e, flush=True)
+        else:
+            time.sleep(5 * (attempt + 1))
+            continue
+        break
+    else:
+        raise SystemExit(f"could not download {f}: {last}")
+EOF
+# must resolve to the baked system font, never to a fresh download (YOLO_CONFIG_DIR is empty here)
+RUN chmod -R a+rX /usr/share/fonts/truetype/ultralytics && MPLCONFIGDIR=/tmp/mpl-check YOLO_CONFIG_DIR=/tmp/yolo-check python - <<EOF && rm -rf /tmp/mpl-check /tmp/yolo-check
+from ultralytics.utils.checks import check_font
+for f in ("Arial.ttf", "Arial.Unicode.ttf"):
+    p = str(check_font(f))
+    print(f, "->", p)
+    assert p.startswith("/usr/share/fonts/truetype/ultralytics/"), p
+EOF
 WORKDIR /app
 COPY app/ /app/app/
+COPY web/ /app/web/
 
 # --- test stage (pytest only here; tests never import torch) ---
 FROM base AS test

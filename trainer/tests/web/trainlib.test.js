@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const L = require('../web/trainlib.js');
+const L = require('../../web/trainlib.js');
 
 test('fmtDur / fmtEta / fmtBytes / fmtPct', () => {
   assert.equal(L.fmtDur(null), '–'); assert.equal(L.fmtDur(-1), '–'); assert.equal(L.fmtDur(42), '42 s');
@@ -74,17 +74,6 @@ test('polygon scaling and click mapping to image coordinates', () => {
   assert.deepEqual(L.clientToImage(900, 900, rect, 800, 600), { x: 800, y: 600 });
   const c = L.polyCentroid([[0, 0], [10, 0], [10, 10], [0, 10]]); assert.ok(Math.abs(c.x - 5) < 1e-9 && Math.abs(c.y - 5) < 1e-9);
   assert.deepEqual(L.fitSize(1920, 1080, 960), { w: 960, h: 540 }); assert.deepEqual(L.fitSize(640, 480, 960), { w: 640, h: 480 });
-});
-
-test('model selector state', () => {
-  const info = { custom: { id: 'm1', name: 'bottle v1', classes: ['bottle', 'cup'], imgsz: 480 } };
-  let s = L.modelSelectorState(info, 'fast');
-  assert.equal(s.customEnabled, true); assert.equal(s.label, 'Custom: bottle v1'); assert.match(s.title, /2 classes: bottle, cup/); assert.equal(s.model, 'fast'); assert.equal(s.hidePersons, true);
-  s = L.modelSelectorState(info, 'custom'); assert.equal(s.model, 'custom'); assert.equal(s.hidePersons, false);
-  s = L.modelSelectorState({ custom: null }, 'custom');            // model deactivated while selected -> COCO + notice flag
-  assert.equal(s.customEnabled, false); assert.equal(s.model, 'fast'); assert.equal(s.fellBack, true);
-  s = L.modelSelectorState(null, 'accurate'); assert.equal(s.model, 'accurate'); assert.equal(s.fellBack, false); assert.equal(s.customEnabled, false);
-  assert.deepEqual(L.excludeFor('fast', true), [0]); assert.deepEqual(L.excludeFor('custom', true), []); assert.deepEqual(L.excludeFor('accurate', false), []);
 });
 
 const obj = (t, v) => ({ id: 'o', name: 'o', sessions: [t && Object.assign({ role: 'train' }, t), v && Object.assign({ role: 'val' }, v)].filter(Boolean) });

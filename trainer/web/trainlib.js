@@ -1,4 +1,4 @@
-/* Pure helpers for the Train tab and the model selector (no DOM). UMD: window.TrainLib / require(). */
+/* Pure helpers for the Train UI (no DOM). UMD: window.TrainLib / require(). */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.TrainLib = factory();
@@ -156,17 +156,6 @@
     return { w: Math.round(w * s), h: Math.round(h * s) };
   }
 
-  // ---- model selector (Detect tab) ----
-  function modelSelectorState(info, current) {
-    var c = info && info.custom;
-    var out = { customEnabled: !!c, label: c ? 'Custom: ' + c.name : 'Custom (none)', title: '', model: current, fellBack: false, hidePersons: current !== 'custom' };
-    if (c) out.title = (c.classes || []).length + ' classes: ' + (c.classes || []).join(', ') + (c.imgsz ? ' (input ' + c.imgsz + ' px)' : '');
-    else out.title = 'No custom model is active. Teach an object in the Train tab.';
-    if (current === 'custom' && !c) { out.model = 'fast'; out.fellBack = true; out.hidePersons = true; }
-    return out;
-  }
-  function excludeFor(model, noPerson) { return model !== 'custom' && noPerson ? [0] : []; }
-
   // ---- objects list ----
   function trainSession(o) { return (o.sessions || []).filter(function (s) { return s.role === 'train'; })[0] || null; }
   function valSession(o) { return (o.sessions || []).filter(function (s) { return s.role === 'val'; })[0] || null; }
@@ -259,7 +248,7 @@
   return { esc: esc, isActive: isActive, fmtDur: fmtDur, fmtEta: fmtEta, fmtBytes: fmtBytes, fmtPct: fmtPct, clampPct: clampPct, jobBadgeText: jobBadgeText,
     pickActiveJob: pickActiveJob, pickTrainJob: pickTrainJob, parseJobEvent: parseJobEvent, parseSSE: parseSSE, speedVsEstimate: speedVsEstimate, chartSeries: chartSeries,
     flagInfo: flagInfo, sortLabels: sortLabels, labelCounts: labelCounts, fidsInRange: fidsInRange, scalePoly: scalePoly, clientToImage: clientToImage, polyCentroid: polyCentroid,
-    fitSize: fitSize, modelSelectorState: modelSelectorState, excludeFor: excludeFor, trainSession: trainSession, valSession: valSession, objectStatus: objectStatus,
+    fitSize: fitSize, trainSession: trainSession, valSession: valSession, objectStatus: objectStatus,
     nextStepFor: nextStepFor, labelledFrames: labelledFrames, isReady: isReady, approxTrainImages: approxTrainImages, approxValImages: approxValImages,
     classWarnings: classWarnings, estimateView: estimateView, coachTip: coachTip, lumaHint: lumaHint, blurHint: blurHint, lapVar: lapVar, errText: errText, TIPS: TIPS, TIP_S: TIP_S };
 });

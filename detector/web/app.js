@@ -2,12 +2,12 @@
 const $ = id => document.getElementById(id);
 const v = $('v'), c = $('c'), ctx = c.getContext('2d'), msg = $('msg');
 const grab = document.createElement('canvas'), gctx = grab.getContext('2d');
-let stream = null, ws = null, model = 'fast', paused = false, customInfo = null, tab = 'detect', infoT = 0, conf = 0.35, busy = false, running = false, dets = null, mirror = true, exact = true, rafId = 0;
+let stream = null, ws = null, model = 'fast', models = null, allowImport = false, modelsT = 0, conf = 0.35, busy = false, running = false, dets = null, mirror = true, exact = true, rafId = 0;
 const stab = localStorage.getItem('yc_stab') || 'medium';
 const tracker = Tracker.create({ stability: stab, threshold: conf, exclude: [0] });
 function stabOn() { return $('stab').value !== 'off'; }
 function sendConf() { return stabOn() ? Math.max(0.05, conf * tracker.preset().lowFactor) : conf; }
-function excl() { return TrainLib.excludeFor(model, noPerson); }   // COCO ids only: a custom model has its own class ids
+function excl() { return DetectLib.excludeFor(model, noPerson); }   // COCO ids only: a custom model has its own class ids
 function syncTracker() { tracker.configure({ stability: stabOn() ? $('stab').value : 'medium', threshold: conf, exclude: excl() }); }
 let errN = 0, errT = 0, rec = null, lastReplyAt = 0, drawErrAt = 0, lastBlob = null;
 let frames = [], lat = 0, reconnectT = null, noPerson = true, bright = parseFloat(localStorage.getItem('yc_bright') || '1.4');
@@ -18,7 +18,7 @@ function color(cls) { return colors[cls] ||= 'hsl(' + ((cls * 47) % 360) + ',85%
 
 function connect() {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  ws = new WebSocket(proto + '://' + location.host + '/ws');
+  ws = new WebSocket(proto + '://' + location.host + '/api/detect/ws');
   ws.binaryType = 'arraybuffer';
   ws.onopen = () => { say(running ? '' : 'Connected to detector.', true); sendCfg(); busy = false; if (running) pump(); };
   ws.onmessage = e => {
@@ -32,7 +32,7 @@ function connect() {
       lat = dets.ms; const now = performance.now(); frames.push(now);
       frames = frames.filter(t => now - t < 2000);
       const fps = frames.length > 1 ? (frames.length - 1) * 1000 / (now - frames[0]) : 0;
-      $('stats').textContent = 'FPS ' + fps.toFixed(1) + ' · latency ' + (+dets.ms || 0).toFixed(0) + ' ms · model ' + (dets.model === 'custom' && customInfo ? 'custom: ' + customInfo.name : dets.model);
+      $('stats').textContent = 'FPS ' + fps.toFixed(1) + ' · latency ' + (+dets.ms || 0).toFixed(0) + ' ms · model ' + DetectLib.replyLabel(models, dets);
       if (rec) recFrame(now, m);
       lastReplyAt = now;
       if (stabOn()) tracker.update(dets.dets, now);
@@ -48,7 +48,7 @@ function connect() {
 function sendCfg() { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'config', model, conf: sendConf(), exclude: excl() })); }
 
 function pump() {
-  if (paused || !running || busy || !ws || ws.readyState !== 1 || v.readyState < 2 || !v.videoWidth) return;
+  if (!running || busy || !ws || ws.readyState !== 1 || v.readyState < 2 || !v.videoWidth) return;
   const s = Math.min(1, 640 / Math.max(v.videoWidth, v.videoHeight));
   grab.width = Math.round(v.videoWidth * s); grab.height = Math.round(v.videoHeight * s);
   gctx.filter = 'brightness(' + bright + ')';
@@ -107,7 +107,7 @@ function loop() {
 }
 function resetTracks() { tracker.reset(); }
 
-// ?debug=1: live counters + "Record 20s" (downloads raw detector replies for offline replay: gateway/tests/eval/replay.js)
+// ?debug=1: live counters + "Record 20s" (downloads raw detector replies for offline replay: detector/tools/eval/replay.js)
 const DEBUG = new URLSearchParams(location.search).get('debug') === '1';
 let dbgEl = null, recBtn = null, dbgIds = '', dbgChanges = [];
 if (DEBUG) {
@@ -187,40 +187,59 @@ $('startBtn').onclick = () => running ? stop() : start();
 $('cam').onchange = () => running && start();
 function setModel(m) {
   model = m; resetTracks(); syncTracker();
-  $('mFast').classList.toggle('on', m === 'fast'); $('mAcc').classList.toggle('on', m === 'accurate'); $('mCustom').classList.toggle('on', m === 'custom');
-  $('noPersonLbl').hidden = m === 'custom'; sendCfg();
+  $('model').value = m; $('noPersonLbl').hidden = !DetectLib.isCoco(m);
+  $('removeBtn').hidden = !allowImport || DetectLib.isCoco(m); sendCfg();
 }
-$('mFast').onclick = () => setModel('fast'); $('mAcc').onclick = () => setModel('accurate'); $('mCustom').onclick = () => { if (customInfo) setModel('custom'); };
-function toast(t, ms) { const el = $('toast'); el.textContent = t; el.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => { el.hidden = true; }, ms || 4500); }
-// custom model availability (polled; the detector hot-reloads active.json by itself)
-function applyInfo(info) {
-  const prevId = customInfo && customInfo.id;
-  const st = TrainLib.modelSelectorState(info, model);
-  customInfo = info && info.custom || null;
-  const b = $('mCustom'); b.disabled = !st.customEnabled; b.textContent = st.label; b.title = st.title;
-  if (st.fellBack) { setModel(st.model); toast('The custom model is no longer active - back to the standard COCO model.'); }
-  else if (model === 'custom' && customInfo && prevId && customInfo.id !== prevId) { resetTracks(); toast('Custom model updated: ' + customInfo.name); }
-  document.dispatchEvent(new CustomEvent('yc:info', { detail: customInfo }));
+function toast(t, ms, bad) { const el = $('toast'); el.textContent = t; el.className = 'toast' + (bad ? ' err' : ''); el.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => { el.hidden = true; }, ms || 4500); }
+// ---- model list (COCO + installed custom models), polled so models installed meanwhile show up ----
+function fillModels() {
+  const sel = $('model'), opts = DetectLib.modelOptions(models);
+  sel.textContent = '';
+  for (const o of opts) { const el = document.createElement('option'); el.value = o.value; el.textContent = o.label; el.title = o.title; sel.append(el); }
+  sel.value = model;
+  $('modelTools').hidden = !allowImport;
+  $('removeBtn').hidden = !allowImport || DetectLib.isCoco(model);
 }
-function customGone() { if (model === 'custom') { customInfo = null; applyInfo({ custom: null }); } }
-async function pollInfo() {
+async function refreshModels() {
   try {
-    const r = await fetch('/api/detector/info', { cache: 'no-store' });
-    if (r.ok) applyInfo(await r.json());
-  } catch (e) { /* detector restarting: keep the last known state */ }
+    const r = await fetch('/api/detect/models', { cache: 'no-store' });
+    if (!r.ok) return;
+    models = await r.json(); allowImport = !!models.allow_import;
+    const st = DetectLib.reconcile(models, model);
+    if (st.fellBack) { setModel(st.model); toast('The selected custom model is no longer installed - back to COCO Fast.'); }
+    fillModels();
+  } catch (e) { /* detector restarting: keep the last known list */ }
 }
-function infoLoop() { clearTimeout(infoT); if (tab === 'detect' && !document.hidden) pollInfo(); infoT = setTimeout(infoLoop, 4000); }
-function showTab(t) {
-  tab = t; paused = t !== 'detect';
-  msg.hidden = paused; $('viewDetect').hidden = paused; $('viewTrain').hidden = !paused; $('detectCtl').hidden = paused;
-  $('tabDetect').classList.toggle('on', !paused); $('tabTrain').classList.toggle('on', paused);
-  $('tabDetect').setAttribute('aria-selected', String(!paused)); $('tabTrain').setAttribute('aria-selected', String(paused));
-  try { history.replaceState(null, '', paused ? '#train' : location.pathname + location.search); } catch (e) { /* ignore */ }
-  if (!paused) { resetTracks(); say(''); pump(); pollInfo(); }
-  document.dispatchEvent(new CustomEvent('yc:tab', { detail: t }));
-}
-$('tabDetect').onclick = () => showTab('detect'); $('tabTrain').onclick = () => showTab('train');
-$('jobBadge').onclick = () => showTab('train');
+function modelsLoop() { clearTimeout(modelsT); if (!document.hidden) refreshModels(); modelsT = setTimeout(modelsLoop, 10000); }
+function customGone() { if (!DetectLib.isCoco(model)) { setModel('fast'); toast('Custom model unavailable - back to COCO Fast.', 0, true); refreshModels(); } }
+$('model').onchange = e => setModel(e.target.value);
+// ---- temporary import / remove (hidden when the detector runs with DETECTOR_ALLOW_IMPORT=0) ----
+$('importBtn').onclick = () => $('importFile').click();
+$('importFile').onchange = async e => {
+  const f = e.target.files && e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  const b = $('importBtn'); b.disabled = true; b.textContent = 'Importing…';
+  try {
+    let r, j = null;
+    try { r = await fetch('/api/detect/models/import', { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: f }); } catch (x) { r = { ok: false, status: 0 }; }
+    try { j = r.status ? await r.json() : null; } catch (x) { j = null; }
+    if (!r.ok) { toast('Import failed: ' + DetectLib.importError(r.status, j), 9000, true); return; }
+    await refreshModels();
+    const m = j && j.installed;
+    if (m && m.id) setModel(m.id);
+    toast('Imported "' + (m && m.name || f.name) + '"' + (m && m.classes ? ' (' + m.classes.join(', ') + ')' : '') + ' - now selected.');
+  } finally { b.disabled = false; b.textContent = 'Import model'; }
+};
+$('removeBtn').onclick = async () => {
+  const m = DetectLib.find(models, model);
+  if (!m || DetectLib.isCoco(model) || !confirm('Remove the model "' + m.name + '" from this detector?')) return;
+  try {
+    const r = await fetch('/api/detect/models/' + encodeURIComponent(model), { method: 'DELETE' });
+    let j = null; try { j = await r.json(); } catch (x) { /* ignore */ }
+    if (!r.ok) { toast('Remove failed: ' + DetectLib.importError(r.status, j), 9000, true); return; }
+    setModel('fast'); await refreshModels(); toast('Removed "' + m.name + '".');
+  } catch (e) { toast('Remove failed: cannot reach the detector.', 9000, true); }
+};
 $('conf').oninput = e => { conf = parseFloat(e.target.value); $('confV').textContent = conf.toFixed(2); syncTracker(); sendCfg(); };
 $('noPerson').onchange = e => { noPerson = e.target.checked; syncTracker(); sendCfg(); draw(); };
 function setBright(x) { bright = x; v.style.setProperty('--b', x); $('bright').value = x; $('brightV').textContent = x.toFixed(1); localStorage.setItem('yc_bright', x); }
@@ -237,13 +256,6 @@ if (!window.isSecureContext) say(errMsg());
 else if (!navigator.mediaDevices) say('This browser does not support camera access.');
 else listCams();
 connect();
-infoLoop();
-// bridge for the Train tab (same camera, model switch, toast)
-window.YC = {
-  showTab, toast, pollInfo, say,
-  get video() { return v; }, get stream() { return stream; }, get running() { return running; }, get customInfo() { return customInfo; },
-  async ensureCamera() { if (!running) await start(); return stream; }, stopCamera: () => running && stop(true),
-  useCustom() { if (customInfo) setModel('custom'); }, useCoco() { if (model === 'custom') setModel('fast'); }
-};
-if (location.hash === '#train') showTab('train');
+modelsLoop();
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshModels(); });
 })();

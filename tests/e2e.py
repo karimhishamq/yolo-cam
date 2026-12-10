@@ -1,5 +1,5 @@
-"""E2E + benchmark through the gateway WebSocket.
-Usage: python e2e.py <port> [image.jpg]   (needs: pip install websockets)"""
+"""E2E + benchmark through the detector WebSocket (/api/detect/ws).
+Usage: python e2e.py <detector-port> [image.jpg]   (needs: pip install websockets)"""
 import asyncio, io, json, sys, time, urllib.request
 import websockets
 
@@ -12,7 +12,7 @@ else:
 
 
 async def main():
-    async with websockets.connect(f"ws://{hostport}/ws", max_size=None) as ws:
+    async with websockets.connect(f"ws://{hostport}/api/detect/ws", max_size=None) as ws:
         for mode in ("fast", "accurate"):
             await ws.send(json.dumps({"type": "config", "model": mode, "conf": 0.35}))
             await ws.send(data); r = json.loads(await ws.recv())
