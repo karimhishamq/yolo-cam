@@ -1,28 +1,37 @@
 # yolo-cam architecture
 
 Three independent modules. Each has its own Docker image and data volume, and each runs without the others.
-Trainer and detector have **no runtime connection** (no shared volume, no HTTP calls between them). The only contract is
-the **model package** the trainer exports and a detector installs. The **update server** (API only, no UI) moves
-packages from the company to customers: the trainer publishes to it, detectors poll it.
+Trainer and detector have **no runtime connection** (no shared volume, no HTTP calls between them). There are two
+contracts: the **model package** the trainer exports/publishes and a detector installs, and the **submission** (a taught
+object's labelled frames) a detector sends and the trainer imports. The **update server** (API only, no UI) carries both:
+detectors send submissions to it and poll it for models; the trainer imports submissions from it and publishes to it.
 
 ```
- company                                                                customer network
- +----------------------+  POST package   +------------------------+    +-------------------------+
- | trainer  /train/     | --------------> | update server (API)    |    | detector  /detect/      |
- |  Publish / Published |  (publisher key)|  /api/updates/*        | <- |  polls: "anything new?" |
- |  / Customers views   | <-------------- |  volume update-data    | -- |  downloads on "Update   |
- |  volume trainer-data |  list, clients  +------------------------+    |  now" (client key)      |
- +----------------------+                   ^ outgoing HTTPS only        |  volume detector-data   |
-                                            | from the customer side     +-------------------------+
+ company                                                                    customer network
+ +--------------------------+ GET/DELETE submissions +-----------------------+    +----------------------------+
+ | trainer  /train/         | <--------------------- | update server (API)   | <- | detector  /detect/         |
+ |  Objects (imported)      |  (publisher key)       |  /api/updates/*       |    |  Teach a new object:       |
+ |  Train (manual start)    |                        |  submissions/<cust>/  |    |  Record > Select > Outline |
+ |  Results: Export,        | ---------------------> |  releases/<key>/      |    |  (SAM2 subprocess) >       |
+ |  Publish, Published,     |  POST package          |  volume update-data   |    |  Review > Send ----------> | POST submission
+ |  Customers               |                        +-----------------------+    |  Detect: polls "anything   |  (client key)
+ |  volume trainer-data     |                          ^ outgoing HTTPS only   -- |  new?", "Update now"       |
+ +--------------------------+                          | from the customer side   |  volume detector-data      |
+                                                                                  +----------------------------+
          (company also runs a test detector next to the trainer, pointed at the same update server)
 ```
+Flow: detector Teach -> Send (`POST /api/updates/submissions`, receipt checked: id + SHA-256, then local data deleted) ->
+update server stores it -> trainer imports it (poll every `SUBMISSIONS_POLL_S`, default 60 s, or "Check for new objects"),
+then deletes it on the update server -> the company trains by hand -> Publish -> detectors see "Update available".
+
 - Detectors only make **outgoing** requests to the update server; the company never connects into customer networks.
 - Updates are **optional**: the detector shows "Update available", the customer presses "Update now" (or switches to any
   other published release in "Versions"). Nothing is installed automatically.
 - Manual paths still exist: Export (download) + the detector's temporary Import button / support CLI.
 
 ## Detector (`detector/`, shipped to customers)
-- FastAPI + uvicorn, port 8765, no torch. Code: `app/server.py` (API, WS), `app/detector.py` (pre/post-processing, ONNX),
+- FastAPI + uvicorn, port 8765. The detection process never imports torch (onnxruntime only); torch/Ultralytics are only
+  used by the teaching subprocesses (below). Code: `app/server.py` (API, WS), `app/detector.py` (pre/post-processing, ONNX),
   `app/registry.py` (installed models, LRU of loaded sessions), `app/package.py` (package format checks),
   `app/install_model.py` (installer: CLI + the code path of the import endpoint). UI: `web/` (served at `/detect/`, `/` redirects).
 - API
@@ -53,12 +62,64 @@ All POST/DELETE endpoints and the WebSocket refuse cross-site requests (`Origin`
 - Env: `DETECTOR_DATA`, `FAST_MODEL`, `ACCURATE_MODEL`, `DETECTOR_THREADS` (default: CPU count), `CUSTOM_MODEL_CACHE`,
   `DETECTOR_ALLOW_IMPORT` (default 1), `DETECTOR_MAX_IMPORT_MB` (default 200), `UPDATE_SERVER_URL` (empty = updates off),
   `UPDATE_CLIENT_KEY`, `UPDATE_CHECK_S` (default 21600; the server's `check_interval_s` overrides it; floor 10 s),
-  `UPDATE_MAX_MB` (default 300). `DETECTOR_VERSION` (code constant in `app/__init__.py`, now "1.0.0") is reported on every check.
+  `UPDATE_MAX_MB` (default 300). `DETECTOR_VERSION` (code constant in `app/__init__.py`, now "1.1.0") is reported on every check.
 - Update client: `app/updates.py` (background task in the server lifespan: first check ~3 s after startup, then every
   interval, retry within 5 min after a failure; never crashes the app, errors are kept in `last_error`).
 
+### Teach a new object (`detector/app/teach/`, UI tab "Teach a new object")
+Ported from the trainer (same store layout, frame selection, SAM2 seed + propagation, review). Steps: Objects -> Record
+(session 1 train; session 2 val on a different background) -> Select -> Outline -> Review -> **Send**.
+- Processes: the detection process (FastAPI + onnxruntime) only routes requests. SAM2 runs in `python -m
+  app.teach.sam_server` (persistent, JSON lines over stdin/stdout, released after `SAM_IDLE_S` idle seconds and before
+  every job) and in job workers `python -m app.teach.worker select|propagate <job_dir>` (own process group, `@@EV` event
+  lines, one job at a time, restart -> `interrupted`). SAM2: `sam2.1_t.pt` (MobileSAM `mobile_sam.pt` fallback), baked
+  into the image under `/weights` (retrying download in the `sam-weights` build stage). Memory limit 4g because of this.
+- Data: `/data/teach/` (`TEACH_DATA`): `objects/<oid>/{object.json, sessions/<sid>/{raw,selected,thumbs,labels}/...}`,
+  `jobs/<id>/`, `.outbox/` (submission zip while sending), `sent.json` (last 100 sent objects, for the "Sent" list).
+- Limits (as in the trainer): 5 objects, 400 frames per session, JPEG checks on upload.
+- Enabled only when `DETECTOR_TEACH` != 0 **and** `UPDATE_SERVER_URL` + `UPDATE_CLIENT_KEY` are set (sending is the only
+  way out). Otherwise every route except `/status` answers 503 with the reason and the UI tab shows it.
+- Opening the tab stops live detection (one camera stream at a time).
+- All POST/PATCH/DELETE teach routes refuse cross-site requests (`Origin` must match `Host`).
+
+| Method + path (prefix `/api/detect/teach`) | Notes |
+|---|---|
+| GET `/status` | `{enabled, reason, server, active_job, sam, limits{max_objects, max_frames, min_frames}, sent}` |
+| POST/GET `/objects`, GET/PATCH/DELETE `/objects/{oid}` | create `{name}` (1-40 chars `[A-Za-z0-9 _.-]`), list, detail, rename, delete (409 while a job uses it) |
+| POST `/objects/{oid}/sessions` `{role}`, GET/DELETE `.../sessions/{sid}` | role `train` / `val` |
+| POST `.../sessions/{sid}/frames` | multipart `file` (JPEG) + `t` (ms), repeated; 400 frames max |
+| POST `.../finish` `{auto_select}`, POST `.../select`, GET `.../selection` | finish recording; frame selection job |
+| GET `.../frames?set=`, `.../frames/{fid}.jpg`, `.../thumbs/{fid}.jpg`, `.../preview/{fid}.jpg?w=` | images (preview = with outline) |
+| POST `.../seed` `{frame_id, points:[{x,y,label}], extra}`, GET `.../seeds` | SAM2 click outline (synchronous, SAM process) |
+| POST `.../propagate` | propagation job (SAM2 video predictor) |
+| GET `.../labels`, PATCH `.../labels/{fid}` `{status}`, POST `.../labels/bulk` `{fids, status}` | review |
+| GET `/objects/{oid}/send` | what would be sent `{train, val, frames, bytes, server}` |
+| POST `/objects/{oid}/send` | build + upload + verify; 201 `{sent:{submission_id, name, sent, received, frames, train, val, bytes, sha256}}` and the object is deleted locally. 409 job running / earlier version already received (press again); 413 too large; 422 nothing usable; 502 server unreachable, key refused or receipt mismatch (nothing deleted); 503 sending not configured |
+| GET `/sent` | `{sent:[...]}` newest first |
+| GET `/jobs`, GET `/jobs/{id}`, GET `/jobs/{id}/events` (SSE), POST `/jobs/{id}/cancel` | teaching jobs |
+| GET `/sam`, POST `/sam/stop` | SAM process status / release it |
+
+Send details: the zip is built deterministically (fixed timestamps, sorted members) in `.outbox/` and always removed
+afterwards. The submission id (uuid4) is stored in `object.json` until a receipt arrives, so a retry after a lost reply
+reuses it: a 409 from the server with the same id and the same SHA-256 counts as received. A 409 with the same id but a
+different SHA-256 (the object changed after the lost reply) forgets the id; the next Send uses a new one.
+TODO(privacy): consent notice before Send (not implemented; owner decision).
+
 ## Trainer (`trainer/`, company only)
-- FastAPI, port 8800; heavy work in subprocesses (see [train-spec.md](train-spec.md)). UI: `web/` at `/train/` (`/` redirects), own camera handling and toast.
+- FastAPI, port 8800; heavy work in subprocesses (see [train-spec.md](train-spec.md)). UI: `web/` at `/train/` (`/` redirects),
+  three pages: **Objects** (imported customer objects, read-only: customer, name, received, frame/label counts, thumbnails,
+  delete, "Check for new objects"), **Train** (dataset build + training, started by hand), **Results** (models, Export,
+  Publish, Published, Customers). No camera, no SAM: recording and labelling moved to the detector.
+- Import (`app/submissions.py`; uses `UPDATE_SERVER_URL` + `UPDATE_PUBLISH_KEY`): every `SUBMISSIONS_POLL_S` (default 60;
+  0 = button only) and on `POST /api/train/submissions/check` it lists the update server's submissions, downloads each
+  new one to `/data/.incoming/` (SHA-256 must match the listing and the `X-Submission-Sha256` header), validates it
+  again, converts it into `/data/objects/<oid>/` (the layout `dsbuild` consumes; `customer`, `class_name`,
+  `submission_id`, `received` in object.json), records it in `/data/imports.json` and then **deletes it on the update
+  server** (the update server is a mailbox, not an archive). Idempotent: an id already in imports.json is only deleted
+  remotely, never imported twice. `GET /api/train/submissions` = importer status.
+- Duplicate class names across customers: every object whose class name occurs more than once (case-insensitive) is
+  trained as `<class_name>-<customer>`; the Objects page warns. The Publish dialog's customers field is prefilled with
+  the customers whose objects are in the model's dataset (`customers` in the dataset's build.json), still editable.
 - Models: `/data/models/<id>/{model.onnx, best.pt, meta.json}` in its own volume. `GET/DELETE /api/train/models[/{id}]`,
   **`GET /api/train/models/{id}/export`** -> the package (download; `X-Model-Sha256` header). Nothing is "activated" anywhere.
 - Publishing (`app/publish.py`; env `UPDATE_SERVER_URL`, `UPDATE_PUBLISH_KEY`; either empty -> Publish disabled with a hint):
@@ -91,7 +152,11 @@ All POST/DELETE endpoints and the WebSocket refuse cross-site requests (`Origin`
 | GET `/api/updates/clients` | publisher | `{clients:[{customer, last_seen, detector_version, installed:[{key, release, model_id, version}], ip, checks, configured}]}` |
 | POST `/api/updates/check` | client | JSON `{detector_version, installed:[{key, release, model_id?, version?}]}` (POST: the list can be long). Records the check-in. Reply `{customer, server_time, check_interval_s, models:[offer], releases:[{key, installed_release, latest, releases:[...]}], software:null}` |
 | GET `/api/updates/releases/{key}/{release}/package` | client | the zip of any release visible to this customer (latest or older); 404 otherwise. Header `X-Package-Sha256`. |
-| GET `/api/updates/health` | - | `{ok, service, version, publish_configured, customers}` |
+| POST `/api/updates/submissions` | client | taught object from a detector: raw zip body, `Content-Type: application/zip`, Content-Length required, <= `UPDATE_MAX_SUBMISSION_MB` (500). Validated (format below), stored atomically at `submissions/<customer>/<id>/{submission.zip, meta.json}`. 201 `{submission_id, sha256, bytes, received, customer}`. 409 duplicate id (same customer: with the stored `sha256`, so a detector can confirm a lost reply; another customer: without). 411/413/415/422 (`invalid submission: ...`). |
+| GET `/api/updates/submissions` | publisher | `{submissions:[meta...]}` (customer, submission_id, object, counts, sha256, bytes, received, detector_version, fetched, downloads) |
+| GET `/api/updates/submissions/{customer}/{id}/package` | publisher | the zip, header `X-Submission-Sha256`; records `fetched` / `downloads` |
+| DELETE `/api/updates/submissions/{customer}/{id}` | publisher | delete (the trainer does this after a verified import) |
+| GET `/api/updates/health` | - | `{ok, service, version, publish_configured, customers, submissions}` |
 
 - `release.json`: `key, release, manifest{id, name, version, classes, imgsz, task, sha256, onnx_bytes}, package_sha256,
   package_bytes, notes, customers, published`.
@@ -155,16 +220,41 @@ A zip with exactly these two members at the root, nothing else (no folders, no c
 - Same `id` = same model; reinstalling needs `--replace` (`?replace=true`). A retrained model gets a new id (the update
   server's model **key** links the releases of one model line, see above).
 
+## Submission (schema_version 1, detector -> update server -> trainer)
+A zip with exactly these members (no directories, nothing else, no `..`/absolute paths, not encrypted, no duplicates):
+
+| Member | Content |
+|---|---|
+| `submission.json` | <= 1 MiB, see below |
+| `<role>/frames/<fid>.jpg` | role `train` or `val`, fid `^\d{1,8}$`; JPEG (starts with `FF D8 FF`), <= 5 MiB; <= 400 frames per role |
+| `<role>/labels/<fid>.json` | <= 256 KiB; exactly one per frame and vice versa |
+
+```json
+{"schema_version": 1, "submission_id": "3f0c2a8e-1b7d-4c55-9a40-2f1e0d9c7b11",
+ "object": {"name": "bottle", "class_name": "bottle"}, "detector_version": "1.1.0", "created": "2026-12-13T10:00:00Z",
+ "sessions": [{"role": "train", "frames": [{"fid": "000012", "w": 960, "h": 540}]}, {"role": "val", "frames": [...]}],
+ "counts": {"train": 50, "val": 20, "frames": 70}}
+```
+Label: `{fid, polygon:[[x,y],...] (3-400 points, in pixels), bbox, area, status:"auto"|"accepted", flags:[...], w, h
+(64-4096), seed?, score?, edited?, manual?}`. Only usable labels are sent (same rule as the trainer's dataset build:
+accepted, or auto without the `too_large` flag; auto + `too_large` is invalid). The `train` session is required (>= 1
+frame), `val` is optional. The submission id is a lowercase uuid chosen by the detector; the customer comes from the
+client key, never from the zip. All three modules validate the same rules (detector builds, update server checks on
+upload, trainer checks again before import).
+
 ## Not yet (planned, not designed against)
 - Detector **software** updates through the same channel (`software` in the check reply; separate updater component).
 - Signed packages (TODO markers in `detector/app/install_model.py`, `update-server/app/package.py`).
 - HTTPS deployment of the update server; per-customer licensing; collecting hard cases from customers.
+- Consent / privacy notice before a customer sends a taught object (TODO in the detector's Send step).
+- Licensing: the customer detector image now contains Ultralytics (AGPL-3.0) + PyTorch for SAM2 teaching - review before
+  distributing it to customers.
 - Customer builds can then set `DETECTOR_ALLOW_IMPORT=0` (updates are the official path).
 
 ## Compose
 `compose.yaml`: `detector` (always) and the `company` profile (`trainer`, `update-server`). Volumes `detector-data`,
 `trainer-data`, `update-data` (never shared). Every service: read-only rootfs, tmpfs, `cap_drop: ALL`, no-new-privileges,
-non-root, memory limits (update server 256m), healthcheck, published on 127.0.0.1 only (`DETECT_PORT`, `TRAIN_PORT`,
+non-root, memory limits (detector 4g because of SAM2 teaching, trainer 4g, update server 256m), healthcheck, published on 127.0.0.1 only (`DETECT_PORT`, `TRAIN_PORT`,
 `UPDATE_PORT`). The trainer gets `UPDATE_SERVER_URL=http://update-server:8900` + `UPDATE_PUBLISH_KEY`; the detector gets
 `UPDATE_SERVER_URL` / `UPDATE_CLIENT_KEY` from `.env` (empty = updates off). `up.ps1 -Company` / `up.sh company` generate
 `UPDATE_PUBLISH_KEY`, `UPDATE_CLIENT_KEY` and `UPDATE_CLIENT_KEYS=company-test:<that key>` once (kept afterwards) and point the

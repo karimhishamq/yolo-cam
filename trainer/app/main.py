@@ -11,13 +11,12 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response, Streamin
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import dataset, export, pipeline_api, publish, registry, resources
-from .samclient import SamServer
+from . import dataset, export, pipeline_api, publish, registry, resources, submissions
 from .store import Store
 from .config import Config
 from .estimate import estimate as do_estimate, load_benchmark
 from .jobs import ACTIVE, JobManager, Busy, BadState, NotFound as JobNotFound
-from .util import same_origin, slug
+from .util import read_json, same_origin, slug
 
 BASES = ("yolo26n-seg.pt", "yolo26s-seg.pt")
 ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
@@ -51,15 +50,15 @@ class BenchRequest(BaseModel):
     images: int = Field(32, ge=8, le=128)
 
 
-def create_app(cfg: Config | None = None, worker_cmd=None, sam_cmd=None, web_dir: Path | None = None, update_transport=None) -> FastAPI:
+def create_app(cfg: Config | None = None, worker_cmd=None, web_dir: Path | None = None, update_transport=None) -> FastAPI:
     cfg = cfg or Config.from_env()
     jm = JobManager(cfg, worker_cmd=worker_cmd)
-    sam = SamServer(cfg, cmd=sam_cmd)
-    jm.before_start = sam.stop           # a job starting releases the interactive SAM worker
     store = Store(cfg)
+    importer = submissions.Importer(cfg, transport=update_transport)    # customer objects from the update server
     app = FastAPI(title="yolo-cam trainer", docs_url="/api/train/docs", openapi_url="/api/train/openapi.json")
-    app.state.jm, app.state.cfg, app.state.sam, app.state.store = jm, cfg, sam, store
-    app.add_event_handler("shutdown", sam.close)
+    app.state.jm, app.state.cfg, app.state.store, app.state.importer = jm, cfg, store, importer
+    app.add_event_handler("startup", importer.start)       # polls only when publishing is configured and SUBMISSIONS_POLL_S > 0
+    app.add_event_handler("shutdown", importer.stop)
 
     @app.middleware("http")
     async def refuse_cross_site(request, call_next):
@@ -67,7 +66,7 @@ def create_app(cfg: Config | None = None, worker_cmd=None, sam_cmd=None, web_dir
         if request.method in ("POST", "PUT", "PATCH", "DELETE") and request.url.path.startswith("/api/") and not same_origin(request.headers):
             return JSONResponse({"error": "cross-site request refused"}, status_code=403)
         return await call_next(request)
-    pipeline_api.register(app, cfg, jm, sam, store)
+    pipeline_api.register(app, cfg, jm, store)
 
     def err(code, msg, **extra):
         return JSONResponse({"error": msg, **extra}, status_code=code)
@@ -89,7 +88,7 @@ def create_app(cfg: Config | None = None, worker_cmd=None, sam_cmd=None, web_dir
         return {"active_job": jm.active_id(), "cpus": resources.available_cpus(),
                 "free_mem_mb": resources.free_memory_mb(), "cgroup_limit_mb": lim, "cgroup_used_mb": use,
                 "free_disk_mb": round(resources.free_disk_mb(cfg.data)), "threads": cfg.threads,
-                "benchmark": {"measured": bool(b), "created": b and b.get("created")}, "keep_models": cfg.keep_models, "sam": sam.status()}
+                "benchmark": {"measured": bool(b), "created": b and b.get("created")}, "keep_models": cfg.keep_models}
 
     # ---- jobs ----
     @app.post("/api/train/jobs", status_code=201)
@@ -191,9 +190,15 @@ def create_app(cfg: Config | None = None, worker_cmd=None, sam_cmd=None, web_dir
         return dataset.validate_dataset(cfg.datasets / did)
 
     # ---- registry ----
+    def _customers(m):
+        """Customers whose objects trained this model (from the dataset's build.json; [] if the dataset is gone)."""
+        did = m.get("dataset_id")
+        b = read_json(cfg.datasets / did / "build.json") if isinstance(did, str) and ID_RE.match(did) else None
+        return list(b.get("customers") or []) if isinstance(b, dict) else []
+
     @app.get("/api/train/models")
     def models():
-        return {"models": registry.list_models(cfg), "keep": cfg.keep_models}
+        return {"models": [{**m, "customers": _customers(m)} for m in registry.list_models(cfg)], "keep": cfg.keep_models}
 
     @app.get("/api/train/models/{mid}/export")
     def export_model(mid: str):
@@ -266,6 +271,19 @@ def create_app(cfg: Config | None = None, worker_cmd=None, sam_cmd=None, web_dir
     @app.get("/api/train/publish/clients")
     def publish_clients():
         return _pub(publish.clients)
+
+    # ---- objects taught by customers (detector -> update server -> here) ----
+    @app.get("/api/train/submissions")
+    def submissions_status():
+        return importer.status()
+
+    @app.post("/api/train/submissions/check")
+    def submissions_check():
+        try:
+            r = importer.check()
+        except submissions.ImportFailed as e:
+            return err(e.status, e.msg)
+        return {**r, "status": importer.status()}
 
     # ---- Train UI ----
     @app.get("/", include_in_schema=False)

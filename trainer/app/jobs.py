@@ -42,7 +42,7 @@ class JobManager:
         self.lock = threading.RLock()
         self.jobs, self.procs, self.trackers, self.tails = {}, {}, {}, {}
         self.cancelled = set()
-        self.before_start = None      # callable run before a job process is spawned (e.g. release the SAM worker)
+        self.before_start = None      # optional callable run before a job process is spawned
         cfg.ensure()
         self._load()
         self._stop = False

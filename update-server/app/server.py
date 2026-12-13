@@ -17,6 +17,11 @@ Routes of an unconfigured role answer 503 (health keeps working). Keys must be >
                                                                 -> {customer, server_time, check_interval_s, models (offers),
                                                                     releases (all visible releases per installed key), software}
   GET    /api/updates/releases/{key}/{release}/package client    the zip of ANY visible release (rollback too; 404 otherwise)
+  POST   /api/updates/submissions                    client     raw zip (application/zip, Content-Length): labelled teaching
+                                                                data from a detector -> {submission_id, sha256, bytes, received}
+  GET    /api/updates/submissions                    publisher  list of received submissions (meta.json of each)
+  GET    /api/updates/submissions/{customer}/{id}/package  publisher  the zip (X-Submission-Sha256); marks it fetched
+  DELETE /api/updates/submissions/{customer}/{id}    publisher  delete (the trainer does this after importing it)
   GET    /api/updates/health
 Run: python -m uvicorn app.server:app --host 0.0.0.0 --port 8900
 
@@ -41,6 +46,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .package import PackageError, inspect_package
+from .submissions import SubmissionError, SubmissionStore, validate_submission
 from .store import CUSTOMER_RE, KEY_RE, Conflict, Store, key_slug, now_iso, valid_release
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
@@ -60,6 +66,7 @@ class Settings:
     client_keys: dict = field(default_factory=dict)       # key -> customer id
     check_interval_s: int = 21600
     max_package_mb: int = 300
+    max_submission_mb: int = 500
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -67,7 +74,8 @@ class Settings:
         return cls(data=Path(e.get("UPDATE_DATA", "/data")), publish_key=(e.get("UPDATE_PUBLISH_KEY") or "").strip(),
                    client_keys=parse_client_keys(e.get("UPDATE_CLIENT_KEYS") or ""),
                    check_interval_s=int(e.get("UPDATE_CHECK_INTERVAL_S") or 21600),
-                   max_package_mb=int(e.get("UPDATE_MAX_PACKAGE_MB") or 300))
+                   max_package_mb=int(e.get("UPDATE_MAX_PACKAGE_MB") or 300),
+                   max_submission_mb=int(e.get("UPDATE_MAX_SUBMISSION_MB") or 500))
 
     def validate(self):
         if self.publish_key and len(self.publish_key) < MIN_KEY_LEN:
@@ -153,6 +161,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     s = settings or Settings.from_env()
     s.validate()
     store = Store(s.data)
+    subs = SubmissionStore(s.data)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -167,7 +176,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         yield
 
     app = FastAPI(title="yolo-cam update server", lifespan=lifespan, docs_url="/api/updates/docs", openapi_url="/api/updates/openapi.json")
-    app.state.settings, app.state.store = s, store
+    app.state.settings, app.state.store, app.state.submissions = s, store, subs
 
     @app.exception_handler(ApiError)
     async def _api_error(request, e: ApiError):
@@ -208,7 +217,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/updates/health")
     def health():
         return {"ok": True, "service": "yolo-cam-update-server", "version": SERVICE_VERSION,
-                "publish_configured": bool(s.publish_key), "customers": len(s.client_keys)}
+                "publish_configured": bool(s.publish_key), "customers": len(s.client_keys),
+                "submissions": subs.count()}
 
     # ---------------- publisher ----------------
     @app.post("/api/updates/releases", status_code=201)
@@ -352,6 +362,78 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return FileResponse(store.package_path(key, release), media_type="application/zip",
                             filename=f"yolo-cam-{key}-r{release}.zip",
                             headers={"X-Package-Sha256": rel["package_sha256"], "Cache-Control": "no-store"})
+
+    # ---------------- submissions (labelled teaching data: detector -> company) ----------------
+    @app.post("/api/updates/submissions", status_code=201)
+    async def submit(request: Request):
+        customer = customer_of(request)
+        cap = s.max_submission_mb << 20
+        try:
+            length = int(request.headers.get("content-length") or -1)
+        except ValueError:
+            raise ApiError(400, "bad Content-Length")
+        if length < 0:
+            raise ApiError(411, "Content-Length required")
+        if length > cap:
+            raise ApiError(413, f"submission larger than {s.max_submission_mb} MB")
+        if (request.headers.get("content-type") or "").split(";")[0].strip().lower() != "application/zip":
+            raise ApiError(415, "send the submission zip as application/zip")
+        store.ensure()
+        fd, tmp = tempfile.mkstemp(prefix="submission-", suffix=".zip", dir=store.tmp)
+        try:
+            h, total = hashlib.sha256(), 0
+            with os.fdopen(fd, "wb") as f:
+                async for b in request.stream():
+                    total += len(b)
+                    if total > cap:
+                        raise ApiError(413, f"submission larger than {s.max_submission_mb} MB")
+                    h.update(b)
+                    f.write(b)
+            if not total:
+                raise ApiError(400, "empty upload")
+            try:
+                sub = await run_in_threadpool(validate_submission, tmp, cap)
+            except SubmissionError as e:
+                raise ApiError(422, f"invalid submission: {e}")
+            sha = h.hexdigest()
+            meta, dup = await run_in_threadpool(subs.add, Path(tmp), customer, sub, sha, total)
+            if dup is not None:
+                cust, old = dup
+                if cust == customer:
+                    raise ApiError(409, "this submission was already received", submission_id=sub["submission_id"], sha256=old.get("sha256"))
+                raise ApiError(409, "submission id already in use")
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        log.info("submission %s from %s: %r, %d frames, %d bytes", meta["submission_id"], customer, meta["object"]["name"],
+                 meta["counts"].get("frames", 0), total)
+        return JSONResponse({"submission_id": meta["submission_id"], "sha256": meta["sha256"], "bytes": meta["bytes"],
+                             "received": meta["received"], "customer": customer}, status_code=201)
+
+    @app.get("/api/updates/submissions")
+    def list_submissions(request: Request):
+        publisher(request)
+        return {"submissions": subs.list()}
+
+    @app.get("/api/updates/submissions/{customer}/{sid}/package")
+    def submission_package(customer: str, sid: str, request: Request):
+        publisher(request)
+        meta = subs.get(customer, sid)
+        if meta is None:
+            raise ApiError(404, "submission not found")
+        subs.mark_fetched(customer, sid)
+        return FileResponse(subs.zip_path(customer, sid), media_type="application/zip", filename=f"submission-{sid}.zip",
+                            headers={"X-Submission-Sha256": meta["sha256"], "Cache-Control": "no-store"})
+
+    @app.delete("/api/updates/submissions/{customer}/{sid}")
+    def delete_submission(customer: str, sid: str, request: Request):
+        publisher(request)
+        if not subs.delete(customer, sid):
+            raise ApiError(404, "submission not found")
+        log.info("submission %s of %s deleted", sid, customer)
+        return {"deleted": {"customer": customer, "submission_id": sid}}
 
     return app
 

@@ -2,7 +2,7 @@ import cv2
 import numpy as np
 
 from imgs import frame
-from app import selection
+from app.teach import selection
 
 
 def infos_for(frames, ts=None):
@@ -59,7 +59,7 @@ def test_target_defaults_and_min_keep():
 
 
 def test_run_selection_writes_outputs(tmp_path):
-    from app.util import read_json, write_json_atomic
+    from app.teach.util import read_json, write_json_atomic
     from imgs import jpeg
     sd = tmp_path / "s"
     (sd / "raw").mkdir(parents=True)

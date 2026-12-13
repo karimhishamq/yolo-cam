@@ -1,0 +1,7 @@
+# Teaching ("Teach a new object"): SAM2 via Ultralytics + CPU torch. Installed ONLY in the runtime image (not the test
+# stage) and imported ONLY by the teaching subprocesses (app.teach.sam_server / app.teach.worker), never by the detection
+# path. Install together with requirements.txt so its pins (numpy, opencv-python-headless) stay in force:
+#   pip install -r requirements.txt -r requirements-teach.txt --extra-index-url https://download.pytorch.org/whl/cpu
+# Ultralytics is AGPL-3.0: review licensing before distributing this image to customers.
+ultralytics==8.4.226
+torch

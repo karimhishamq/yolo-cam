@@ -1,9 +1,8 @@
-"""Heavy-job subprocess entry: python -m app.worker {train|benchmark|bench-one} <job_dir> [--resume]
+"""Heavy-job subprocess entry: python -m app.worker {train|benchmark|bench-one|dataset} <job_dir> [--resume]
 Emits JSON-line events on stdout prefixed with '@@EV '. The only module that imports torch/ultralytics."""
 import csv
 import json
 import os
-import resource
 import shutil
 import statistics
 import subprocess
@@ -182,6 +181,7 @@ def make_synth_dataset(root: Path, n_train=24, n_val=8, w=640, h=480):
 
 
 def run_bench_one(jdir: Path, imgsz: int, batch: int, epochs=3):
+    import resource                  # Linux-only module: imported here so the other job kinds also run elsewhere
     cfg = Config.from_env()
     _setup(cfg)
     from ultralytics import YOLO
@@ -259,16 +259,6 @@ def run_benchmark(jdir: Path):
     emit(ev="done", result=b)
 
 
-def run_select(jdir: Path):
-    from . import selection
-    cfg = Config.from_env()
-    p = read_json(jdir / "params.json")
-    emit(ev="state", state="preparing", phase="selecting frames")
-    sdir = cfg.objects / p["object_id"] / "sessions" / p["session_id"]
-    cnt = selection.run_selection(sdir, p.get("params"), lambda d, t, ph=None: emit(ev="progress", done=d, total=t, phase=ph or "selecting frames"))
-    emit(ev="done", result=cnt)
-
-
 def run_dataset(jdir: Path):
     from . import dsbuild
     cfg = Config.from_env()
@@ -296,11 +286,6 @@ def main(argv):
         run_train(jdir, "--resume" in argv)
     elif kind == "benchmark":
         run_benchmark(jdir)
-    elif kind == "select":
-        run_select(jdir)
-    elif kind == "propagate":
-        from .propagate import run_propagate
-        run_propagate(jdir, emit)
     elif kind == "dataset":
         run_dataset(jdir)
     elif kind == "bench-one":

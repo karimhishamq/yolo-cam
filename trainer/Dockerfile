@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# --- base: torch(CPU) + ultralytics + API deps + weights baked at build time ---
+# --- base: torch(CPU) + ultralytics + API deps + YOLO weights baked at build time ---
 FROM python:3.11.15-slim AS base
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_NO_CACHE_DIR=1 \
     YOLO_CONFIG_DIR=/tmp/Ultralytics WEIGHTS_DIR=/weights DATA_DIR=/data MPLCONFIGDIR=/tmp/matplotlib
@@ -7,13 +7,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends libxcb1 libgl1 
 RUN pip install ultralytics==8.4.226 onnx==1.23.2 onnxslim==0.1.99 opencv-python-headless==4.10.0.84 \
     fastapi==0.115.6 "uvicorn[standard]==0.34.0" python-multipart==0.0.20 httpx==0.28.1 pyyaml \
     --extra-index-url https://download.pytorch.org/whl/cpu
-# weights baked in: runtime needs no network
+# YOLO base weights baked in: runtime needs no network. (No SAM weights: labelling with SAM2 happens in the detector's
+# "Teach a new object" section; the trainer only receives labelled objects through the update server.)
 # Retried with growing pauses: github.com release downloads are refused intermittently on some networks, and a
 # transient refusal used to fail the whole build. A partial file is removed before each retry.
 RUN mkdir /weights && cd /weights && python - <<EOF
 from ultralytics.utils.downloads import attempt_download_asset
 import os, time
-for w, must in (("yolo26n-seg.pt", 1), ("yolo26s-seg.pt", 1), ("sam2.1_t.pt", 1), ("mobile_sam.pt", 0)):
+for w, must in (("yolo26n-seg.pt", 1), ("yolo26s-seg.pt", 1)):
     p, last = "/weights/" + w, None
     for attempt, pause in enumerate((0, 10, 30, 60, 120)):
         time.sleep(pause)

@@ -1,7 +1,8 @@
-/* Train UI camera (own getUserMedia; the trainer has no Detect page to borrow a stream from). Defines TrainUI.camera. */
+/* Teach UI camera (own getUserMedia). Detection is stopped while the Teach section is open, so only one
+   camera stream exists at a time. Defines TeachUI.camera. */
 (function () {
   'use strict';
-  var stream = null, KEY = 'yc_train_cam';
+  var stream = null, KEY = 'yc_teach_cam';
 
   function errMsg(e) {
     if (!window.isSecureContext) return 'The camera needs a secure context: open this page via http://localhost:<port> (or HTTPS), not a LAN IP.';
@@ -33,6 +34,6 @@
     return stream;
   }
   function current() { var t = stream && stream.getVideoTracks()[0]; return t && t.getSettings ? t.getSettings().deviceId || '' : ''; }
-  window.TrainUI.camera = { start: start, stop: stop, list: list, current: current, get stream() { return stream; } };
+  window.TeachUI.camera = { start: start, stop: stop, list: list, current: current, get stream() { return stream; } };
   window.addEventListener('pagehide', stop);
 })();

@@ -1,7 +1,7 @@
-/* Train tab: OUTLINE step (click once -> SAM2 seed -> propagate) and REVIEW step (accept/reject grid) */
+/* Teach section: OUTLINE step (click once -> SAM2 seed -> propagate) and REVIEW step (accept/reject grid) */
 (function () {
   'use strict';
-  var TU = TrainUI, L = TU.L, api = TU.api, h = TU.h, S = TU.S;
+  var TU = TeachUI, L = TU.L, api = TU.api, h = TU.h, S = TU.S;
   var samWarm = false;
   function sessionOf(o, role) { return (o.sessions || []).filter(function (s) { return s.role === role; })[0] || null; }
   function roleTabs(o, cur, step) {
@@ -77,7 +77,7 @@
     function showProgress(job) {
       main.hidden = true; prog.hidden = false; prog.textContent = '';
       var b = TU.bar('big'), txt = h('p', { class: 'muted', id: 'propTxt', text: 'Starting…' }), strip = h('div', { class: 'grid', id: 'propStrip', style: { marginTop: '10px' } });
-      TU.put(prog, h('div', { class: 'card' }, h('h3', null, TU.spinner(), 'Labelling all frames with the AI'), b, txt, h('p', { class: 'small muted', text: 'This takes a few minutes. Frames light up as the AI finishes them. You can leave this page; progress is kept and shown in the header.' }), strip));
+      TU.put(prog, h('div', { class: 'card' }, h('h3', null, TU.spinner(), 'Labelling all frames with the AI'), b, txt, h('p', { class: 'small muted', text: 'This takes a few minutes. Frames light up as the AI finishes them. You can leave this page; progress is kept.' }), TU.cpuHint(), strip));
       var order = [], by = {}, lastDone = -1, seedFid = job.params && job.params.seeds && job.params.seeds[0] && job.params.seeds[0].frame_id;
       function mark(done) { lastDone = done; order.forEach(function (f, i) { if (by[f.fid]) by[f.fid].className = i < done ? 'fin' : 'pend'; }); }
       api.frames(oid, sid, 'selected').then(function (fr) {
@@ -103,7 +103,7 @@
     var side = h('div', null, h('div', { class: 'card' }, h('h3', { text: 'How it works' }), h('ul', { class: 'small', style: { margin: '0 0 6px', paddingLeft: '18px' } },
       h('li', null, h('b', { text: 'Click' }), ' the object = include it.'), h('li', null, h('b', { text: 'Right-click or Shift+click' }), ' = exclude (for example your hand).'), h('li', { text: 'Usually 1-3 points are enough (max 5).' })), ptxt,
       h('div', { class: 'row' }, undoBtn, resetBtn)), h('div', { class: 'card' }, okBtn, sess.labelled ? h('p', { class: 'small', style: { marginTop: '8px' } }, 'This session is already labelled. ', h('a', { href: '#', onclick: function (e) { e.preventDefault(); TU.go('review'); } }, 'Go to review →')) : null));
-    TU.put(main, h('div', { class: 'cols', style: { gridTemplateColumns: 'minmax(0,2fr) minmax(260px,1fr)' } }, h('div', null, stage, h('p', { class: 'small muted', text: 'Pick another frame if the object is hard to see in this one:' }), film), side));
+    TU.put(main, TU.cpuHint(), h('div', { class: 'cols', style: { gridTemplateColumns: 'minmax(0,2fr) minmax(260px,1fr)' } }, h('div', null, stage, h('p', { class: 'small muted', text: 'Pick another frame if the object is hard to see in this one:' }), film), side));
     TU.put(root, main, prog);
     api.frames(oid, sid, 'selected').then(async function (fr) {
       if (dead) return; frames = fr; if (!fr.length) { err.show('No selected frames found.'); return; }
@@ -174,7 +174,7 @@
     var other = (o.sessions || []).filter(function (s) { return s.role === 'val' && s.selected > 0 && !s.labelled; })[0];
     var done = other
       ? h('button', { class: 'btn pri big', id: 'revNext', onclick: function () { TU.go('outline', { role: 'val', extra: false }); } }, 'Next: outline session 2 →')
-      : h('button', { class: 'btn pri big', id: 'revDone', onclick: function () { TU.toast('"' + o.name + '" is ready for training.'); TU.go('objects'); } }, 'Done with this object');
+      : h('button', { class: 'btn pri big', id: 'revDone', onclick: function () { TU.toast('"' + o.name + '" is ready to send.'); TU.go('send'); } }, 'Next: send to the company →');
     TU.put(root, h('div', { class: 'card' }, counts, h('div', { class: 'row', style: { marginTop: '8px' } }, rejFlag, accAll, rangeBtn, h('button', { class: 'btn', id: 'extraOutline', title: 'Add one more click on a frame where the result is wrong, then re-label', onclick: function () { var bad = labels.filter(function (l) { return l.flags.length; })[0]; TU.go('outline', { extra: true, role: role }); S.pickFid = bad && bad.fid; } }, 'Add a second outline on another frame')), rangeRow),
       h('div', { class: 'card warn small', text: 'Only the object you outlined is labelled. If other objects of the same kind are visible in a frame, reject that frame - unlabelled copies would teach the model that they are background.' }),
       h('div', { class: 'rv' }, grid, h('div', { class: 'bigpv' }, big, cap)), h('div', { class: 'row', style: { marginTop: '14px' } }, done, h('button', { class: 'btn', onclick: function () { TU.go('objects'); } }, 'Back to objects')));

@@ -1,8 +1,9 @@
-# Independent modules, no shared volume (the only contract is an exported model package):
+# Independent modules, no shared volume (contracts: exported model packages and customer submissions via the update server):
 #   customer (detector only):     docker compose up -d --build                       -> http://localhost:${DETECT_PORT}/detect/
 #   company (trainer + update server + a test detector): docker compose --profile company up -d --build  -> also /train/
-# Trainer and detector never talk to each other. The trainer PUBLISHES packages to the update server; detectors POLL it
-# (outgoing requests only) when UPDATE_SERVER_URL is set. Everything still runs when the update server is down/absent.
+# Trainer and detector never talk to each other. Detectors SEND taught objects ("Teach a new object") to the update server;
+# the trainer IMPORTS them from there, trains (started by hand) and PUBLISHES packages back to the update server; detectors
+# POLL it (outgoing requests only) when UPDATE_SERVER_URL is set. Everything still runs when the update server is down/absent.
 # up.ps1 / up.sh pick free ports, generate the update keys into .env and do this for you (add -Company / "company").
 name: yolo-cam
 services:
@@ -15,7 +16,10 @@ services:
     restart: unless-stopped
     read_only: true
     tmpfs: [/tmp]
-    mem_limit: 2g
+    # 4g (was 2g): "Teach a new object" runs SAM2 (PyTorch + Ultralytics) in separate subprocesses next to detection
+    # (onnxruntime, never imports torch). torch + SAM2 video propagation need roughly 1.5-2.5 GB (estimate, not measured in the container) on top of the
+    # detector. Detection itself still needs far less; customers who switch teaching off (DETECTOR_TEACH=0) can lower it.
+    mem_limit: 4g
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     environment:
@@ -27,8 +31,15 @@ services:
       UPDATE_SERVER_URL: ${UPDATE_SERVER_URL:-}
       UPDATE_CLIENT_KEY: ${UPDATE_CLIENT_KEY:-}
       UPDATE_CHECK_S: ${UPDATE_CHECK_S:-21600}
+      # "Teach a new object" (record, outline with SAM2, review, send to the company). Needs UPDATE_SERVER_URL and
+      # UPDATE_CLIENT_KEY (it sends with the client key); otherwise the section only explains why it is unavailable.
+      # 0 = switched off. SAM2 uses the CPU heavily while outlining (own processes, never the detection process).
+      DETECTOR_TEACH: ${DETECTOR_TEACH:-1}
+      TEACH_THREADS: ${TEACH_THREADS:-}                      # torch threads for SAM2 (empty = all CPUs)
+      SAM_IDLE_S: ${SAM_IDLE_S:-300}                         # free the SAM2 process after this many idle seconds
+      TEACH_MAX_SUBMISSION_MB: ${TEACH_MAX_SUBMISSION_MB:-500}
     volumes:
-      - detector-data:/data          # this detector's own registry of installed custom models
+      - detector-data:/data          # installed custom models + /data/teach (objects being taught; deleted once sent)
     ports:
       - "127.0.0.1:${DETECT_PORT:-18081}:8765"
     networks: [internal]
@@ -51,6 +62,9 @@ services:
       # Publish button -> update server (internal network). Empty key = publishing disabled (UI shows a hint).
       UPDATE_SERVER_URL: ${TRAINER_UPDATE_SERVER_URL:-http://update-server:8900}
       UPDATE_PUBLISH_KEY: ${UPDATE_PUBLISH_KEY:-}
+      # Import customer submissions from the update server (publisher key) every N s; 0 = only the "Check for new
+      # objects" button. Imported submissions are DELETED on the update server after a verified import.
+      SUBMISSIONS_POLL_S: ${SUBMISSIONS_POLL_S:-60}
     volumes:
       - trainer-data:/data
     ports:
@@ -76,8 +90,11 @@ services:
       UPDATE_PUBLISH_KEY: ${UPDATE_PUBLISH_KEY:-}
       UPDATE_CLIENT_KEYS: ${UPDATE_CLIENT_KEYS:-}            # "customerA:key1,customerB:key2"
       UPDATE_CHECK_INTERVAL_S: ${UPDATE_CHECK_INTERVAL_S:-21600}
+      # Max size of one customer submission (taught object, POST /api/updates/submissions). Uploads are streamed to disk,
+      # so the 256m memory limit is enough.
+      UPDATE_MAX_SUBMISSION_MB: ${UPDATE_MAX_SUBMISSION_MB:-500}
     volumes:
-      - update-data:/data            # published releases + customer check-ins (never shared)
+      - update-data:/data            # published releases, customer check-ins and received submissions (never shared)
     ports:
       - "127.0.0.1:${UPDATE_PORT:-18083}:8900"
     networks: [internal]

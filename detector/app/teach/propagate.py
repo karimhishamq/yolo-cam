@@ -76,8 +76,8 @@ def write_clip(path, frames_bgr, fps=10):
 
 
 def run_propagate(jdir: Path, emit):
-    from .config import Config
-    cfg = Config.from_env()
+    from .config import TeachConfig
+    cfg = TeachConfig.from_env()
     prm = read_json(jdir / "params.json")
     sdir = cfg.objects / prm["object_id"] / "sessions" / prm["session_id"]
     idx = sorted(read_json(sdir / "selected" / "index.json", []), key=lambda r: r["fid"])

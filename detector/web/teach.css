@@ -1,0 +1,114 @@
+/* "Teach a new object" section (ported from the trainer's Train tab). Every rule is scoped to #viewTeach
+   (and the confirm dialog), so the Detect page's global video/canvas rules and the Teach rules do not mix. */
+#viewTeach{flex:1;min-height:0;overflow:auto;padding:14px 18px 40px}
+#viewTeach video,#viewTeach canvas{max-width:none;max-height:none}
+#viewTeach .rec video{max-height:none}
+#viewTeach .cpu{font-size:12px;margin:0 0 10px}
+#viewTeach .sentlist td{padding:4px 12px 4px 0}
+#viewTeach .disabled-note{max-width:720px}
+.tabs{display:flex;gap:4px;padding:6px 12px 0;background:#fff;border-bottom:1px solid #d5d9df}
+.tabs button{border:1px solid #d5d9df;border-bottom:none;border-radius:6px 6px 0 0;padding:6px 14px;font-weight:600;color:#5b6572;margin-bottom:-1px}
+.tabs button[aria-selected="true"]{background:#f2f4f7;color:#1b4fb0;border-color:#b9c0ca}
+#teachBadge{margin-left:auto;align-self:center;font-size:12px;color:#1b4fb0;cursor:pointer;background:none;border:none}
+:is(#viewTeach,.modal) .tw{max-width:1180px;margin:0 auto}
+:is(#viewTeach,.modal) .tw h2{margin:0 0 4px;font-size:20px}
+:is(#viewTeach,.modal) .tw h3{margin:0 0 8px;font-size:15px}
+:is(#viewTeach,.modal) .tw p{margin:4px 0}
+:is(#viewTeach,.modal) .muted{color:#5b6572}
+:is(#viewTeach,.modal) .small{font-size:12px}
+:is(#viewTeach,.modal) .mono{font-variant-numeric:tabular-nums}
+:is(#viewTeach,.modal) .steps{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 14px;padding:0;list-style:none}
+:is(#viewTeach,.modal) .steps li{flex:1 1 110px;min-width:96px}
+:is(#viewTeach,.modal) .steps button{width:100%;text-align:left;border-radius:8px;padding:7px 10px;background:#fff;border:1px solid #d5d9df;color:#5b6572;font-weight:600}
+:is(#viewTeach,.modal) .steps button b{display:inline-block;width:20px;height:20px;line-height:20px;text-align:center;border-radius:50%;background:#e4e8ee;color:#40495a;margin-right:6px;font-size:12px}
+:is(#viewTeach,.modal) .steps .on button{border-color:#2f7df6;color:#1b4fb0;background:#eaf2ff}
+:is(#viewTeach,.modal) .steps .on b{background:#2f7df6;color:#fff}
+:is(#viewTeach,.modal) .steps .done button b{background:#1a9b4b;color:#fff}
+:is(#viewTeach,.modal) .steps button:disabled{opacity:.55;cursor:default}
+:is(#viewTeach,.modal) .card{background:#fff;border:1px solid #d5d9df;border-radius:10px;padding:14px 16px;margin:0 0 14px}
+:is(#viewTeach,.modal) .card.warn{background:#fff8e6;border-color:#e8cf8c}
+:is(#viewTeach,.modal) .card.bad{background:#fdecea;border-color:#e8a9a1}
+:is(#viewTeach,.modal) .card.good{background:#e9f7ee;border-color:#9fd3b0}
+:is(#viewTeach,.modal) .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+:is(#viewTeach,.modal) .row.sp{justify-content:space-between}
+:is(#viewTeach,.modal) .grow{flex:1}
+:is(#viewTeach,.modal) .cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}
+:is(#viewTeach,.modal) .btn{background:#fff;border:1px solid #b9c0ca;border-radius:6px;padding:7px 14px;font-weight:600}
+:is(#viewTeach,.modal) .btn:hover:not(:disabled){background:#f2f6fc}
+:is(#viewTeach,.modal) .btn.pri{background:#2f7df6;border-color:#2f7df6;color:#fff}
+:is(#viewTeach,.modal) .btn.pri:hover:not(:disabled){background:#1f6be0}
+:is(#viewTeach,.modal) .btn.danger{color:#a3200f;border-color:#e0a49b}
+:is(#viewTeach,.modal) .btn.big{padding:11px 22px;font-size:15px}
+:is(#viewTeach,.modal) .btn:disabled{opacity:.5;cursor:not-allowed}
+:is(#viewTeach,.modal) .btn.sm{padding:3px 9px;font-weight:500}
+:is(#viewTeach,.modal) .pill{display:inline-block;padding:2px 9px;border-radius:12px;font-size:12px;font-weight:600;background:#e9edf3;color:#40495a}
+:is(#viewTeach,.modal) .pill.ok{background:#d9f2e2;color:#12683a}
+:is(#viewTeach,.modal) .pill.warn{background:#fff0c7;color:#7a5600}
+:is(#viewTeach,.modal) .pill.bad{background:#fbdcd7;color:#a3200f}
+:is(#viewTeach,.modal) .pill.info{background:#dce9ff;color:#1b4fb0}
+:is(#viewTeach,.modal) .err{background:#fde4e0;color:#8a1c0f;border-radius:6px;padding:8px 12px;margin:0 0 12px}
+:is(#viewTeach,.modal) .bar{height:12px;background:#e4e8ee;border-radius:7px;overflow:hidden;position:relative}
+:is(#viewTeach,.modal) .bar>i{display:block;height:100%;width:0;background:linear-gradient(90deg,#2f7df6,#53a0ff);transition:width .5s}
+:is(#viewTeach,.modal) .bar.big{height:26px;border-radius:13px}
+:is(#viewTeach,.modal) .bar.big>i{min-width:2px}
+:is(#viewTeach,.modal) .bar.mini{height:7px}
+:is(#viewTeach,.modal) .bar.green>i{background:#1a9b4b}
+:is(#viewTeach,.modal) .bar .lbl{position:absolute;inset:0;text-align:center;font-size:13px;font-weight:700;line-height:26px;color:#10305f;mix-blend-mode:normal;text-shadow:0 0 3px #fff}
+:is(#viewTeach,.modal) .spin{display:inline-block;width:16px;height:16px;border:2px solid #c3d3ee;border-top-color:#2f7df6;border-radius:50%;animation:sp .8s linear infinite;vertical-align:-3px;margin-right:6px}
+:is(#viewTeach,.modal) table.t{border-collapse:collapse;width:100%}
+:is(#viewTeach,.modal) table.t th,:is(#viewTeach,.modal) table.t td{padding:6px 9px;border-bottom:1px solid #e4e8ee;text-align:left}
+:is(#viewTeach,.modal) table.t th{font-size:12px;color:#5b6572;text-transform:uppercase;letter-spacing:.03em}
+:is(#viewTeach,.modal) .objs .oname{font-weight:700;font-size:15px}
+:is(#viewTeach,.modal) .field{display:flex;flex-direction:column;gap:3px;font-size:12px;color:#5b6572}
+:is(#viewTeach,.modal) .field input,:is(#viewTeach,.modal) .field select,:is(#viewTeach,.modal) .field textarea{font-size:14px;padding:6px 8px;border:1px solid #b9c0ca;border-radius:5px;color:#1b1f24;background:#fff;min-width:0}
+:is(#viewTeach,.modal) .rec{position:relative;background:#000;border-radius:10px;overflow:hidden;max-width:880px;margin:0 auto 10px;aspect-ratio:16/9}
+:is(#viewTeach,.modal) .rec video{width:100%;height:100%;object-fit:contain;filter:brightness(var(--b,1.4))}
+:is(#viewTeach,.modal) .rec video.mirror{transform:scaleX(-1)}
+:is(#viewTeach,.modal) .rec .coach{position:absolute;left:0;right:0;top:0;padding:14px 18px;background:linear-gradient(#000c,#0000);color:#fff;font-size:clamp(18px,3.2vw,30px);font-weight:700;text-align:center;text-shadow:0 2px 6px #000}
+:is(#viewTeach,.modal) .rec .count{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:96px;font-weight:800;color:#fff;text-shadow:0 3px 14px #000;background:#0005}
+:is(#viewTeach,.modal) .rec .hud{position:absolute;left:0;right:0;bottom:0;padding:10px 14px;background:linear-gradient(#0000,#000c);color:#fff;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+:is(#viewTeach,.modal) .rec .hud .bar{flex:1;min-width:140px;background:#fff3}
+:is(#viewTeach,.modal) .rec .hud .bar>i{background:#ff4d4d}
+:is(#viewTeach,.modal) .rec .hint{background:#ffb02e;color:#222;padding:2px 9px;border-radius:10px;font-weight:700;font-size:13px}
+:is(#viewTeach,.modal) .rec .ph{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#cfd6e0;text-align:center;padding:20px}
+:is(#viewTeach,.modal) .dot{display:inline-block;width:11px;height:11px;border-radius:50%;background:#ff3b3b;margin-right:6px;animation:bl 1s infinite}
+@keyframes bl{50%{opacity:.25}}
+:is(#viewTeach,.modal) .sess{display:flex;gap:12px;flex-wrap:wrap}
+:is(#viewTeach,.modal) .sess .card{flex:1 1 300px;margin:0}
+:is(#viewTeach,.modal) .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:6px}
+:is(#viewTeach,.modal) .grid img{width:100%;display:block;border-radius:4px;background:#e4e8ee;aspect-ratio:4/3;object-fit:cover}
+:is(#viewTeach,.modal) .film{display:flex;gap:5px;overflow-x:auto;padding:4px 0}
+:is(#viewTeach,.modal) .film button{flex:0 0 82px;padding:0;border:2px solid transparent;border-radius:5px;background:none;position:relative}
+:is(#viewTeach,.modal) .film button.sel{border-color:#2f7df6}
+:is(#viewTeach,.modal) .film img{width:100%;display:block;border-radius:3px}
+:is(#viewTeach,.modal) .film button.seed::after{content:'seed';position:absolute;right:2px;top:2px;font-size:10px;background:#1a9b4b;color:#fff;border-radius:4px;padding:0 4px}
+:is(#viewTeach,.modal) .ostage{position:relative;display:inline-block;max-width:100%;line-height:0;cursor:crosshair;touch-action:manipulation;user-select:none}
+:is(#viewTeach,.modal) .ostage img{max-width:100%;max-height:68vh;display:block;border-radius:6px}
+:is(#viewTeach,.modal) .ostage canvas{position:absolute;inset:0;width:100%;height:100%;border-radius:6px}
+:is(#viewTeach,.modal) .ostage .busy{position:absolute;left:0;right:0;bottom:0;background:#000b;color:#fff;line-height:1.35;padding:9px 12px;border-radius:0 0 6px 6px;font-size:14px}
+:is(#viewTeach,.modal) .tile{position:relative;padding:0;border:3px solid #1a9b4b;border-radius:6px;background:#fff;overflow:hidden;line-height:0}
+:is(#viewTeach,.modal) .tile.rejected{border-color:#d33a2a}
+:is(#viewTeach,.modal) .tile.rejected img{opacity:.45;filter:grayscale(.7)}
+:is(#viewTeach,.modal) .tile.anchor{outline:3px solid #2f7df6}
+:is(#viewTeach,.modal) .tile .badges{position:absolute;left:2px;top:2px;display:flex;flex-wrap:wrap;gap:2px;line-height:1.2;max-width:96%}
+:is(#viewTeach,.modal) .tile .badges span{background:#ffb02e;color:#222;font-size:10px;font-weight:700;padding:0 4px;border-radius:3px}
+:is(#viewTeach,.modal) .tile .badges span.hard{background:#e5483a;color:#fff}
+:is(#viewTeach,.modal) .tile .st{position:absolute;right:3px;bottom:3px;width:18px;height:18px;border-radius:50%;background:#1a9b4b;color:#fff;font-size:12px;font-weight:800;line-height:18px;text-align:center}
+:is(#viewTeach,.modal) .tile.rejected .st{background:#d33a2a}
+:is(#viewTeach,.modal) .rv{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:14px}
+@media(max-width:900px){:is(#viewTeach,.modal) .rv{grid-template-columns:1fr}}
+:is(#viewTeach,.modal) .bigpv{position:sticky;top:0}
+:is(#viewTeach,.modal) .bigpv img{width:100%;border-radius:6px;display:block;background:#e4e8ee;min-height:120px}
+.modal{position:fixed;inset:0;background:#0007;display:flex;align-items:center;justify-content:center;z-index:60}
+.modal .box{background:#fff;border-radius:10px;padding:20px 22px;max-width:440px;width:92%;box-shadow:0 8px 40px #0006}
+:is(#viewTeach,.modal) .box>.row{justify-content:flex-end;margin-top:14px}
+:is(#viewTeach,.modal) .ctab{display:inline-flex;gap:0;margin:0 0 10px}
+:is(#viewTeach,.modal) .ctab button{border-radius:0}
+:is(#viewTeach,.modal) .ctab button:first-child{border-radius:6px 0 0 6px}
+:is(#viewTeach,.modal) .ctab button:last-child{border-radius:0 6px 6px 0}
+:is(#viewTeach,.modal) .ctab .on{background:#2f7df6;color:#fff;border-color:#2f7df6}
+:is(#viewTeach,.modal) .grid img.pend{opacity:.28}
+:is(#viewTeach,.modal) .grid img.fin{outline:2px solid #1a9b4b;outline-offset:-2px}
+:is(#viewTeach,.modal) a.btn{text-decoration:none;display:inline-block}
+:is(#viewTeach,.modal) a.btn:not(.pri){color:#1b1f24}
+:is(#viewTeach,.modal) .box .field{margin:8px 0}

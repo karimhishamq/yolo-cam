@@ -23,33 +23,13 @@
     storage: function () { return req('GET', '/storage'); },
     objects: function () { return req('GET', '/objects').then(function (r) { return r.objects || []; }); },
     object: function (o) { return req('GET', '/objects/' + encodeURIComponent(o)); },
-    createObject: function (name) { return req('POST', '/objects', { name: name }); },
     deleteObject: function (o) { return req('DELETE', '/objects/' + encodeURIComponent(o)); },
-    createSession: function (o, role) { return req('POST', '/objects/' + encodeURIComponent(o) + '/sessions', { role: role }); },
-    session: function (o, s) { return req('GET', sp(o, s)); },
-    deleteSession: function (o, s) { return req('DELETE', sp(o, s)); },
-    upload: async function (o, s, items) {   // items: [{blob, t}] -> POST multipart, retried
-      var last;
-      for (var a = 0; a < 4; a++) {
-        var fd = new FormData();
-        items.forEach(function (it) { fd.append('file', it.blob, 'f.jpg'); fd.append('t', String(it.t)); });
-        try { return await req('POST', sp(o, s) + '/frames', fd); } catch (e) { last = e; if (e.status && e.status < 500 && e.status !== 0) throw e; await new Promise(function (r) { setTimeout(r, 400 * (a + 1)); }); }
-      }
-      throw last;
-    },
-    finish: function (o, s, body) { return req('POST', sp(o, s) + '/finish', body || { auto_select: true }); },
-    select: function (o, s, body) { return req('POST', sp(o, s) + '/select', body || {}); },
-    selection: function (o, s) { return req('GET', sp(o, s) + '/selection'); },
-    frames: function (o, s, set) { return req('GET', sp(o, s) + '/frames?set=' + (set || 'selected')).then(function (r) { return r.frames || []; }); },
-    seed: function (o, s, body) { return req('POST', sp(o, s) + '/seed', body); },
-    seeds: function (o, s) { return req('GET', sp(o, s) + '/seeds'); },
-    propagate: function (o, s, body) { return req('POST', sp(o, s) + '/propagate', body || {}); },
     labels: function (o, s) { return req('GET', sp(o, s) + '/labels'); },
-    patchLabel: function (o, s, fid, status) { return req('PATCH', sp(o, s) + '/labels/' + encodeURIComponent(fid), { status: status }); },
-    bulk: function (o, s, fids, status) { return req('POST', sp(o, s) + '/labels/bulk', { fids: fids, status: status }); },
-    frameUrl: function (o, s, fid) { return BASE + sp(o, s) + '/frames/' + encodeURIComponent(fid) + '.jpg?set=selected'; },
+    frameUrl: function (o, s, fid) { return BASE + sp(o, s) + '/frames/' + encodeURIComponent(fid) + '.jpg'; },
     thumbUrl: function (o, s, fid) { return BASE + sp(o, s) + '/thumbs/' + encodeURIComponent(fid) + '.jpg'; },
     previewUrl: function (o, s, fid, w) { return BASE + sp(o, s) + '/preview/' + encodeURIComponent(fid) + '.jpg?w=' + (w || 480); },
+    submissionsStatus: function () { return req('GET', '/submissions'); },
+    checkSubmissions: function () { return req('POST', '/submissions/check'); },
     jobs: function (type, limit) { return req('GET', '/jobs?limit=' + (limit || 20) + (type ? '&type=' + type : '')); },
     job: function (id) { return req('GET', '/jobs/' + encodeURIComponent(id)); },
     cancel: function (id) { return req('POST', '/jobs/' + encodeURIComponent(id) + '/cancel'); },
@@ -129,11 +109,8 @@
   }
   function kpi(label, cls) { var v = h('div', { class: 'v', text: '–' }), s = h('div', { class: 's' }), el = h('div', { class: 'kpi ' + (cls || '') }, h('div', { class: 'k', text: label }), v, s); el.set = function (val, sub) { v.textContent = val == null ? '–' : val; s.textContent = sub || ''; }; return el; }
 
-  var q = new URLSearchParams(location.search);
   window.TrainUI = {
     L: L, api: api, watchJob: watchJob, h: h, put: put, bar: bar, spinner: spinner, kpi: kpi, confirm: confirmDlg, steps: {},
-    // test hooks: ?rec_s=12 shortens the recording (default 30 s), ?countdown=0 skips the 3-2-1
-    cfg: { recSeconds: Math.max(3, +q.get('rec_s') || 30), countdown: q.get('countdown') != null ? +q.get('countdown') : 3, fps: 5 },
-    S: { objects: [], step: 'objects', oid: null, role: 'train', sel: [], extra: false, down: false, jobs: [], active: null }
+    S: { objects: [], step: 'objects', sel: [], down: false, jobs: [], active: null }
   };
 })();

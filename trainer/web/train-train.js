@@ -42,10 +42,10 @@
     var objCard = h('div', { class: 'card', id: 'objPick' });
     function drawObjs() {
       objCard.textContent = ''; TU.put(objCard, h('h3', { text: 'Objects to teach' }));
-      if (!ready.length) { TU.put(objCard, h('p', { class: 'muted', text: 'No object is fully labelled yet. Record, outline and review at least one object first.' }), h('button', { class: 'btn', onclick: function () { TU.go('objects'); } }, 'Go to objects')); return; }
+      if (!ready.length) { TU.put(objCard, h('p', { class: 'muted', text: 'No usable object yet. Objects arrive from customers (Objects page, "Check for new objects").' }), h('button', { class: 'btn', onclick: function () { TU.go('objects'); } }, 'Go to objects')); return; }
       TU.put(objCard, h('div', { class: 'row' }, ready.map(function (o) {
         var cb = h('input', { type: 'checkbox', checked: S.sel.indexOf(o.id) >= 0, onchange: function () { S.sel = S.sel.filter(function (x) { return x !== o.id; }); if (cb.checked) S.sel.push(o.id); TU.persist(); nameDefault(); refreshEst(); drawWarn(); } });
-        return h('label', { class: 'row' }, cb, h('b', { text: o.name }), h('span', { class: 'small muted', text: L.objectStatus(o).text }));
+        return h('label', { class: 'row' }, cb, h('b', { text: L.objectLabel(o) }), h('span', { class: 'small muted', text: L.objectStatus(o).text }));
       })));
     }
     function nameDefault() { if (!set.name || set.__auto) { set.name = objsSel().map(function (o) { return o.name; }).join('+').slice(0, 40); set.__auto = true; if (fld.name) fld.name.value = set.name; } }
@@ -57,7 +57,7 @@
     function perClassTable() {
       var os = objsSel(); if (!os.length) return null;
       return h('table', { class: 't' }, h('thead', null, h('tr', null, ['Class', 'Train frames', 'Validation frames'].map(function (x) { return h('th', { text: x }); }))),
-        h('tbody', null, os.map(function (o) { var t = L.trainSession(o), v = L.valSession(o); return h('tr', null, h('td', { text: o.name }), h('td', { text: t ? (t.accepted || 0) + (t.auto || 0) : 0 }), h('td', { text: v ? (v.accepted || 0) + (v.auto || 0) : 'none (time-block fallback)' })); })));
+        h('tbody', null, os.map(function (o) { var t = L.trainSession(o), v = L.valSession(o); return h('tr', null, h('td', { text: L.objectLabel(o) }), h('td', { text: t ? (t.accepted || 0) + (t.auto || 0) : 0 }), h('td', { text: v ? (v.accepted || 0) + (v.auto || 0) : 'none (time-block fallback)' })); })));
     }
     async function loadEst() {
       var os = objsSel(); if (!os.length) { estCard.textContent = ''; TU.put(estCard, h('p', { class: 'muted', text: 'Pick an object to see the estimate.' })); return; }
@@ -100,7 +100,7 @@
     var startBtn = h('button', { class: 'btn pri big', id: 'startTrain', onclick: start }, 'Build dataset & start training');
     async function start() {
       err.clear(); var os = objsSel();
-      if (!os.length) { err.show('Pick at least one labelled object.'); return; }
+      if (!os.length) { err.show('Pick at least one object.'); return; }
       if (!set.name || !String(set.name).trim()) { err.show('Give the model a name.'); return; }
       if (S.active && L.isActive(S.active.state)) { err.show('Another job is running (' + S.active.type + '). Wait for it to finish first.'); return; }
       var allVal = os.every(function (o) { var v = L.valSession(o); return v && (v.accepted || 0) + (v.auto || 0) > 0; });
@@ -125,8 +125,8 @@
     TU.put(prof, advBox);
     if (!set.name) { set.__auto = true; } nameDefault();
     fld.name && fld.name.addEventListener('input', function () { set.__auto = false; });
-    TU.put(root, h('div', { class: 'row sp' }, h('div', null, h('h2', { text: 'Train the model' }), h('p', { class: 'muted', text: 'The app builds a training set from your labelled frames (with extra augmented copies) and trains a small model on this computer. No cloud.' }))), err,
-      h('div', { class: 'card warn small' }, h('b', { text: 'Shared CPU: ' }), 'training uses most of the processor; a detector on the same machine runs about 50% slower while it trains (measured), and labelling cannot run at the same time. Training is safe to leave running - progress shows in the header.'),
+    TU.put(root, h('div', { class: 'row sp' }, h('div', null, h('h2', { text: 'Train the model' }), h('p', { class: 'muted', text: 'Builds a training set from the frames the customers labelled (with extra augmented copies) and trains a small model on this computer. No cloud.' }))), err,
+      h('div', { class: 'card warn small' }, h('b', { text: 'Shared CPU: ' }), 'training uses most of the processor; a detector on the same machine runs about 50% slower while it trains (measured). Training is safe to leave running - progress shows in the header.'),
       objCard, prof, benchBox, estCard, h('div', { class: 'card' }, h('h3', { text: 'Heads-up about your data' }), warnBox), h('div', { class: 'row' }, startBtn, h('button', { class: 'btn', onclick: function () { TU.go('results'); } }, 'My trained models')));
     drawObjs(); drawWarn(); drawBench(null); loadEst();
     // benchmark job already running / last one
@@ -137,7 +137,7 @@
   // ---------- dataset build ----------
   function buildView(root, jobId) {
     var err = TU.errBox(), dead = false, watch = null, bar = TU.bar('big'), txt = h('p', { class: 'muted', id: 'buildTxt', text: 'Starting…' }), card = h('div', { class: 'card' });
-    TU.put(card, h('h3', null, TU.spinner(), 'Building the training set'), bar, txt, h('p', { class: 'small muted', text: 'Cutting your labelled object out of the frames and pasting it on many backgrounds (with flips, colour and size changes).' }));
+    TU.put(card, h('h3', null, TU.spinner(), 'Building the training set'), bar, txt, h('p', { class: 'small muted', text: 'Cutting the labelled objects out of the frames and pasting it on many backgrounds (with flips, colour and size changes).' }));
     TU.put(root, h('h2', { text: 'Preparing training data' }), err, card);
     var fin = false;
     watch = TU.watchJob(jobId, function (j) {
@@ -182,7 +182,7 @@
     var newBtn = h('button', { class: 'btn', id: 'newTrain', hidden: true, onclick: function () { S.jobId = null; TU.go('train'); } }, 'Set up another training');
     var resBtn = h('button', { class: 'btn pri', id: 'seeResults', hidden: true, onclick: function () { goResults(lastJob); } }, 'See the results');
     TU.put(actions, cancelBtn, resumeBtn, resBtn, newBtn);
-    var cpuWarn = h('div', { class: 'card warn small', id: 'cpuWarn' }, h('b', { text: 'Shared CPU: ' }), 'while training runs, a detector on the same machine is about 50% slower (measured) and labelling is paused. You can leave this page - progress stays in the header.');
+    var cpuWarn = h('div', { class: 'card warn small', id: 'cpuWarn' }, h('b', { text: 'Shared CPU: ' }), 'while training runs, a detector on the same machine is about 50% slower (measured). You can leave this page - progress stays in the header.');
     var charts = h('div', { class: 'charts' }, h('div', null, cvLoss, TC.legend([{ name: 'train box', color: '#2f7df6' }, { name: 'train seg', color: '#e5483a' }, { name: 'train cls', color: '#8a56d8' }, { name: 'val box', color: '#2f7df6', dash: 1 }, { name: 'val seg', color: '#e5483a', dash: 1 }])),
       h('div', null, cvMap, TC.legend([{ name: 'mask mAP50', color: '#1a9b4b' }, { name: 'mask mAP50-95', color: '#7fc98f' }, { name: 'box mAP50', color: '#e08a00' }, { name: 'box mAP50-95', color: '#f2c26b' }])));
     TU.put(root, h('div', { class: 'row sp' }, h('h2', { id: 'dTitle', text: 'Training' }), h('div', { class: 'row' }, pill, phaseTxt)), err, cpuWarn,
@@ -249,7 +249,8 @@
       var prev = document.activeElement;
       var key = h('input', { id: 'pubKey', value: L.modelKey(m.name), maxlength: '40', spellcheck: 'false' });
       var notes = h('textarea', { id: 'pubNotes', maxlength: '500', rows: '3', placeholder: 'What changed - customers see this next to "Update now"' });
-      var cust = h('input', { id: 'pubCustomers', placeholder: 'empty = all customers' });
+      // prefilled with the customer(s) whose objects trained this model (from the dataset); still editable, empty = all
+      var cust = h('input', { id: 'pubCustomers', placeholder: 'empty = all customers', value: (m.customers || []).join(', ') });
       var e = h('div', { class: 'err', hidden: true });
       var go = h('button', { class: 'btn pri', id: 'pubGo' }, 'Publish');
       var done = function (v) { box.remove(); if (prev && prev.focus) prev.focus(); res(v); };
@@ -266,6 +267,7 @@
           h('label', { class: 'field' }, 'Model key (model line - a retrained model with the same key becomes the next release)', key),
           h('label', { class: 'field' }, 'Release notes (optional, max 500)', notes),
           h('label', { class: 'field' }, 'Customers (comma separated' + (known && known.length ? '; known: ' + known.join(', ') : '') + ')', cust),
+          h('p', { class: 'small muted', id: 'pubCustHint', text: (m.customers || []).length ? 'Prefilled with the customer(s) who sent the trained objects; empty = all customers.' : 'Empty = all customers.' }),
           e, h('div', { class: 'row' }, h('button', { class: 'btn', onclick: function () { done(null); } }, 'Cancel'), go)));
       document.body.appendChild(box); key.focus();
     });
@@ -345,7 +347,7 @@
       var cur = ms.filter(function (m) { return m.id === sel; })[0] || ms[0];
       if (cur) { var idx = ms.indexOf(cur), prev = ms[idx + 1] || null; TU.put(top, metricsCard(cur, prev)); }
       list.textContent = '';
-      if (!ms.length) { TU.put(list, h('div', { class: 'card muted', text: 'No trained models yet.' }), h('button', { class: 'btn pri', onclick: function () { TU.go('objects'); } }, 'Teach an object')); renderPublishing(pubBox, pub); return; }
+      if (!ms.length) { TU.put(list, h('div', { class: 'card muted', text: 'No trained models yet.' }), h('button', { class: 'btn pri', onclick: function () { TU.go('objects'); } }, 'Go to objects')); renderPublishing(pubBox, pub); return; }
       TU.put(list, h('div', { class: 'card' }, h('h3', { text: 'Model versions' }), h('table', { class: 't', id: 'modelsTbl' },
         h('thead', null, h('tr', null, ['Name', 'Created', 'mAP50 (mask)', 'Size', 'Input', 'Classes', ''].map(function (x) { return h('th', { text: x }); }))),
         h('tbody', null, ms.map(function (m) {

@@ -1,8 +1,9 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>yolo-cam Detect</title><link rel="stylesheet" href="style.css"></head>
+<title>yolo-cam Detect</title><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="teach.css"></head>
 <body>
-<header>
+<nav class="tabs" role="tablist" aria-label="Sections"><button id="tabDetect" role="tab" aria-selected="true" aria-controls="viewDetect">Detect</button><button id="tabTeach" role="tab" aria-selected="false" aria-controls="viewTeach">Teach a new object</button><button id="teachBadge" hidden title="A teaching job is running"></button></nav>
+<header id="detectBar">
   <b class="brand">Detect</b>
   <select id="cam" title="Camera"></select>
   <button id="startBtn">Start camera</button>
@@ -20,9 +21,16 @@
 <div id="msg" class="msg"></div>
 <section id="updates" class="updates" aria-label="Model updates" hidden></section>
 <section id="versions" class="updates versions" aria-label="Model versions" hidden></section>
-<main id="viewDetect"><div id="stage"><video id="v" playsinline muted></video><canvas id="c"></canvas></div></main>
+<main id="viewDetect" role="tabpanel" aria-labelledby="tabDetect"><div id="stage"><video id="v" playsinline muted></video><canvas id="c"></canvas></div></main>
+<section id="viewTeach" role="tabpanel" aria-labelledby="tabTeach" hidden></section>
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 <script src="tracker.js"></script>
 <script src="detectlib.js"></script>
 <script src="app.js"></script>
+<script src="teachlib.js"></script>
+<script src="teach-api.js"></script>
+<script src="teach-camera.js"></script>
+<script src="teach-record.js"></script>
+<script src="teach-label.js"></script>
+<script src="teach.js"></script>
 </body></html>

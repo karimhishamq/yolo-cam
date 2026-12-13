@@ -1,15 +1,17 @@
-/* Train tab shell: stepper, state restore, global job poller + header badge, Objects step. Other steps live in train-*.js */
+/* Trainer UI shell: three pages (Objects, Train, Results), state restore, global job poller + header badge, Objects page.
+   Train and Results live in train-train.js. Objects are taught by customers in their detector and arrive through the
+   update server; the trainer has no camera and no labelling. */
 (function () {
   'use strict';
   var TU = TrainUI, L = TU.L, api = TU.api, h = TU.h, S = TU.S;
   var root = document.getElementById('viewTrain'), badge = document.getElementById('jobBadge');
-  var STEPS = [['objects', 'Objects'], ['record', 'Record'], ['select', 'Select'], ['outline', 'Outline'], ['review', 'Review'], ['train', 'Train'], ['results', 'Results']];
+  var STEPS = [['objects', 'Objects'], ['train', 'Train'], ['results', 'Results']];
   var cleanup = null, visible = true, bannerEl = null, renderTok = 0, hadStored = false, firstPoll = true, pollT = 0;
 
-  try { var st = JSON.parse(localStorage.getItem('yc_train') || 'null'); if (st) { hadStored = true; ['step', 'oid', 'role', 'sel', 'extra', 'jobId', 'pending'].forEach(function (k) { if (st[k] !== undefined) S[k] = st[k]; }); } } catch (e) { /* ignore */ }
+  try { var st = JSON.parse(localStorage.getItem('yc_train') || 'null'); if (st) { hadStored = true; ['step', 'sel', 'jobId', 'pending'].forEach(function (k) { if (st[k] !== undefined) S[k] = st[k]; }); } } catch (e) { /* ignore */ }
   if (!STEPS.some(function (s) { return s[0] === S.step; })) S.step = 'objects';
-  TU.persist = function () { try { localStorage.setItem('yc_train', JSON.stringify({ step: S.step, oid: S.oid, role: S.role, sel: S.sel, extra: S.extra, jobId: S.jobId, pending: S.pending })); } catch (e) { /* ignore */ } };
-  TU.obj = function (id) { id = id || S.oid; return S.objects.filter(function (o) { return o.id === id; })[0] || null; };
+  TU.persist = function () { try { localStorage.setItem('yc_train', JSON.stringify({ step: S.step, sel: S.sel, jobId: S.jobId, pending: S.pending })); } catch (e) { /* ignore */ } };
+  TU.obj = function (id) { return S.objects.filter(function (o) { return o.id === id; })[0] || null; };
   TU.refreshObjects = async function () { S.objects = await api.objects(); S.sel = (S.sel || []).filter(function (id) { return TU.obj(id); }); return S.objects; };
   TU.go = function (step, patch) { Object.assign(S, patch || {}, { step: step }); TU.persist(); render(); };
   var toastEl = document.getElementById('toast'), toastT = 0;
@@ -17,22 +19,10 @@
   TU.errBox = function () { var el = h('div', { class: 'err', role: 'alert', hidden: true }); el.show = function (e) { el.textContent = typeof e === 'string' ? e : (e && e.message) || 'Something went wrong.'; el.hidden = false; }; el.clear = function () { el.hidden = true; }; return el; };
   TU.visible = function () { return visible; };
 
-  function stepDone(step) {
-    var o = TU.obj(), t = o && L.trainSession(o);
-    if (step === 'objects') return false;
-    if (!t) return false;
-    if (step === 'record') return t.state === 'finished';
-    if (step === 'select') return t.selected > 0;
-    if (step === 'outline') return t.labelled > 0;
-    if (step === 'review') return L.isReady(o);
-    return false;
-  }
   function stepper() {
-    return h('ol', { class: 'steps', 'aria-label': 'Steps' }, STEPS.map(function (s, i) {
-      var need = ['record', 'select', 'outline', 'review'].indexOf(s[0]) >= 0 && !S.oid;
-      var li = h('li', { class: (S.step === s[0] ? 'on ' : '') + (stepDone(s[0]) && S.step !== s[0] ? 'done' : '') },
-        h('button', { disabled: need, 'aria-current': S.step === s[0] ? 'step' : null, title: need ? 'Pick or create an object first' : '', onclick: function () { TU.go(s[0]); } }, h('b', { text: stepDone(s[0]) && S.step !== s[0] ? '✓' : String(i + 1) }), s[1]));
-      return li;
+    return h('ol', { class: 'steps', 'aria-label': 'Pages' }, STEPS.map(function (s, i) {
+      return h('li', { class: S.step === s[0] ? 'on' : '' },
+        h('button', { 'aria-current': S.step === s[0] ? 'page' : null, onclick: function () { TU.go(s[0]); } }, h('b', { text: String(i + 1) }), s[1]));
     }));
   }
   function updateBanner() {
@@ -50,9 +40,8 @@
     try { await TU.refreshObjects(); S.down = false; updateBanner(); }
     catch (e) { if (tok !== renderTok) return; if (e.status === 0 || e.status >= 500) { S.down = true; updateBanner(); TU.put(body, h('div', { class: 'card' }, h('p', { text: 'The trainer is not reachable yet - this page retries automatically.' }), h('button', { class: 'btn', onclick: render }, 'Retry now'))); return; } }
     if (tok !== renderTok) return;
-    if (['record', 'select', 'outline', 'review'].indexOf(S.step) >= 0 && !TU.obj()) { S.step = 'objects'; TU.persist(); return render(); }
     var mod = TU.steps[S.step];
-    try { cleanup = mod.render(body) || null; } catch (e) { console.error('step render', e); TU.put(body, h('div', { class: 'err', text: 'Could not draw this step: ' + e.message })); }
+    try { cleanup = mod.render(body) || null; } catch (e) { console.error('page render', e); TU.put(body, h('div', { class: 'err', text: 'Could not draw this page: ' + e.message })); }
   }
   TU.render = render;
 
@@ -60,9 +49,7 @@
   function restore(active) {
     if (hadStored && S.step !== 'objects') return;
     if (!active) return;
-    var p = active.params || {};
     if (active.type === 'train' || active.type === 'dataset' || active.type === 'benchmark') { S.step = 'train'; if (active.type === 'train') S.jobId = active.id; }
-    else if (p.object_id && (active.type === 'select' || active.type === 'propagate')) { S.oid = p.object_id; S.role = String(p.session_id || '').indexOf('val') === 0 ? 'val' : 'train'; S.step = active.type === 'select' ? 'select' : 'outline'; }
     TU.persist(); if (visible) render();
   }
   async function poll() {
@@ -81,49 +68,61 @@
     }
     pollT = setTimeout(poll, visible ? 3000 : 5000);
   }
-  badge.onclick = function () { if (S.active && (S.active.type === 'train' || S.active.type === 'dataset' || S.active.type === 'benchmark')) TU.go('train'); };
+  badge.onclick = function () { if (S.active) TU.go('train'); };
 
-  // ---- Objects step ----
+  // ---- Objects page: objects received from customers ----
   TU.steps.objects = { render: function (root) {
-    var err = TU.errBox(), list = h('div', { class: 'objs' }), stor = h('p', { class: 'muted small', text: '' });
-    var formBox = h('div'), objs = S.objects, ready = objs.filter(L.isReady);
+    var err = TU.errBox(), list = h('div', { class: 'objs' }), stor = h('p', { class: 'muted small', text: '' }), dead = false;
+    var objs = S.objects, ready = objs.filter(L.isReady), statusLine = h('span', { class: 'small muted', id: 'subStatus', text: '' });
     S.sel = (S.sel || []).filter(function (id) { return ready.some(function (o) { return o.id === id; }); });
-    var trainBtn = h('button', { class: 'btn pri', onclick: function () { TU.go('train'); } }, '');
-    var newBtn = h('button', { class: 'btn pri big', onclick: function () { showForm(); } }, '+ Teach a new object');
+    var trainBtn = h('button', { class: 'btn pri', id: 'toTrain', onclick: function () { TU.go('train'); } }, '');
+    var checkBtn = h('button', { class: 'btn pri', id: 'checkSubs', onclick: checkNow }, 'Check for new objects');
     function upd() { trainBtn.textContent = 'Train a model with the selected (' + S.sel.length + ')'; trainBtn.disabled = !S.sel.length; TU.persist(); }
-    function showForm() {
-      if (objs.length >= 5) { err.show('You can teach at most 5 objects at a time. Delete one first.'); return; }
-      var inp = h('input', { type: 'text', maxlength: '40', placeholder: 'e.g. bottle', id: 'objName', 'aria-label': 'Object name', autocomplete: 'off' });
-      var go = async function () {
-        var name = inp.value.trim();
-        if (!/^[A-Za-z0-9 _.\-]{1,40}$/.test(name)) { err.show('Use 1-40 letters, digits, spaces, "-", "_" or ".".'); return; }
-        err.clear(); okb.disabled = true;
-        try { var o = await api.createObject(name); TU.go('record', { oid: o.id, role: 'train' }); } catch (e) { err.show(e); okb.disabled = false; }
-      };
-      var okb = h('button', { class: 'btn pri', id: 'objCreate', onclick: go }, 'Create & record');
-      inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') go(); });
-      formBox.textContent = ''; TU.put(formBox, h('div', { class: 'card' }, h('h3', { text: 'What object do you want to teach?' }), h('p', { class: 'muted small', text: 'One clear, everyday object that fits in your hand. You will show it to the camera for about 30 seconds.' }),
-        h('div', { class: 'row' }, inp, okb, h('button', { class: 'btn', onclick: function () { formBox.textContent = ''; } }, 'Cancel'))));
-      inp.focus();
+    function showStatus(st) {
+      if (!st) return;
+      if (!st.enabled) { statusLine.textContent = st.hint || 'Fetching customer objects is off.'; checkBtn.disabled = true; return; }
+      checkBtn.disabled = !!st.checking;
+      statusLine.textContent = 'Last check: ' + (st.last_check ? L.fmtDate(st.last_check) : 'not yet') + (st.interval_s ? ' · checks automatically every ' + Math.round(st.interval_s) + ' s' : ' · automatic checks off') +
+        ' · ' + st.imported_total + ' received so far' + (st.last_error ? ' · last problem: ' + st.last_error : '');
+    }
+    async function checkNow() {
+      err.clear(); checkBtn.disabled = true; var old = checkBtn.textContent; checkBtn.textContent = ''; TU.put(checkBtn, TU.spinner(), 'Checking…');
+      try {
+        var r = await api.checkSubmissions();
+        TU.toast(r.imported.length ? 'Received ' + r.imported.length + ' new object' + (r.imported.length > 1 ? 's' : '') + ': ' + r.imported.map(function (x) { return x.name + ' (' + x.customer + ')'; }).join(', ') : 'No new objects.', 6000);
+        if (r.errors && r.errors.length) err.show(r.errors.length + ' submission(s) could not be imported: ' + r.errors.join(' | '));
+        if (r.imported.length) { await TU.refreshObjects(); TU.go('objects'); return; }
+        showStatus(r.status);
+      } catch (e) { err.show(e); }
+      checkBtn.textContent = old; checkBtn.disabled = false;
+    }
+    function strip(o) {
+      var ss = o.samples || [];
+      if (!ss.length) return null;
+      return h('div', { class: 'film', 'aria-label': 'Labelled frames of ' + o.name }, ss.map(function (x) {
+        return h('img', { src: api.previewUrl(o.id, x.sid, x.fid, 160), loading: 'lazy', alt: 'labelled frame ' + x.fid, title: 'frame ' + x.fid + ' (outline as labelled by the customer)' });
+      }));
     }
     function row(o) {
-      var s = L.objectStatus(o), isReady = s.key === 'ready', nx = L.nextStepFor(o);
+      var s = L.objectStatus(o), isReady = s.key === 'ready';
       var cb = h('input', { type: 'checkbox', disabled: !isReady, checked: S.sel.indexOf(o.id) >= 0, 'aria-label': 'Include ' + o.name + ' in training', onchange: function () { S.sel = S.sel.filter(function (x) { return x !== o.id; }); if (cb.checked) S.sel.push(o.id); upd(); } });
-      return h('div', { class: 'card row sp', 'data-oid': o.id },
-        h('div', { class: 'row' }, cb, h('div', null, h('div', { class: 'oname', text: o.name }), h('div', { class: 'small muted', text: (o.sessions || []).length + ' session' + ((o.sessions || []).length === 1 ? '' : 's') + ' · ' + L.labelledFrames(o) + ' labelled frames' }))),
-        h('span', { class: 'pill ' + (isReady ? 'ok' : 'warn'), text: s.text }),
-        h('div', { class: 'row' },
-          h('button', { class: 'btn', onclick: function () { TU.go(nx.step, { oid: o.id, role: nx.role || 'train' }); } }, isReady ? 'Review / add' : 'Continue'),
-          h('button', { class: 'btn danger', onclick: async function () { if (await TU.confirm('Delete "' + o.name + '" and all of its recordings and labels?', 'Delete', true)) { try { await api.deleteObject(o.id); await TU.refreshObjects(); TU.go('objects'); } catch (e) { err.show(e); } } } }, 'Delete')));
+      return h('div', { class: 'card', 'data-oid': o.id },
+        h('div', { class: 'row sp' },
+          h('div', { class: 'row' }, cb, h('div', null,
+            h('div', { class: 'row' }, h('span', { class: 'oname', text: o.name }), o.class_name && o.class_name !== o.name ? h('span', { class: 'small muted', text: 'class "' + o.class_name + '"' }) : null,
+              h('span', { class: 'pill info', title: 'Customer who taught this object', text: o.customer || 'unknown customer' })),
+            h('div', { class: 'small muted', text: 'received ' + L.fmtDate(o.received || o.created) + ' · ' + L.sessionSummary(o) }))),
+          h('span', { class: 'pill ' + (isReady ? 'ok' : 'warn'), text: s.text }),
+          h('button', { class: 'btn danger', onclick: async function () { if (await TU.confirm('Delete "' + o.name + '" from ' + (o.customer || 'this customer') + ' and all of its frames and labels?', 'Delete', true)) { try { await api.deleteObject(o.id); await TU.refreshObjects(); TU.go('objects'); } catch (e) { err.show(e); } } } }, 'Delete')),
+        strip(o));
     }
-    TU.put(root, h('div', { class: 'row sp' }, h('div', null, h('h2', { text: 'Teach the app new objects' }), h('p', { class: 'muted', text: 'Record an object, click it once to outline it, and the app learns to detect it live.' })), newBtn), err,
-      h('div', { class: 'card warn small' }, h('b', { text: 'Heads-up: shared CPU. ' }), 'Labelling and training use most of the CPU, so a detector on the same machine runs about 50% slower while they run (measured). Only one labelling/training job runs at a time; you can keep using the page meanwhile.'),
-      formBox, objs.length ? list : h('div', { class: 'card muted', text: 'No objects yet. Press "Teach a new object" to start.' }),
-      h('div', { class: 'row' }, trainBtn, h('button', { class: 'btn', onclick: function () { TU.go('results'); } }, 'My trained models')), stor);
+    TU.put(root, h('div', { class: 'row sp' }, h('div', null, h('h2', { text: 'Objects from customers' }), h('p', { class: 'muted', text: 'Customers teach objects in their detector (record, outline, review) and send them to us. Pick objects and train a model with them.' })), checkBtn), err,
+      h('p', null, statusLine),
+      objs.length ? list : h('div', { class: 'card muted', text: 'No objects yet. Customers teach objects in their detector (Teach a new object -> Send); they appear here after the next check.' }),
+      h('div', { class: 'row' }, trainBtn, h('button', { class: 'btn', onclick: function () { TU.go('results'); } }, 'Trained models')), stor);
     objs.forEach(function (o) { TU.put(list, row(o)); });
     upd();
-    if (!objs.length) showForm();
-    var dead = false;
+    api.submissionsStatus().then(function (st) { if (!dead) showStatus(st); }).catch(function () {});
     api.storage().then(function (s) {
       if (dead) return; var used = (s.objects || []).reduce(function (n, o) { return n + (o.bytes || 0); }, 0);
       stor.textContent = 'Storage: objects ' + L.fmtBytes(used) + ' · models ' + L.fmtBytes(s.models_bytes) + ' · free disk ' + L.fmtBytes((s.free_disk_mb || 0) * 1048576);

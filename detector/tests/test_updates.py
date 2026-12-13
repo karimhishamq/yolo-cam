@@ -7,6 +7,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from app import DETECTOR_VERSION
 from app.install_model import install
 from app.server import Settings, create_app
 from conftest import make_onnx, make_package
@@ -119,7 +120,7 @@ def test_check_reports_installed_and_lists_available(client, fake, env):
     v = r.json()
     assert v["enabled"] and v["last_error"] is None and v["last_check"] and v["check_interval_s"] == 3600
     assert [(a["key"], a["release"], a["kind"], a["notes"]) for a in v["available"]] == [("pen-mouse", 1, "new", "first")]
-    assert fake.checks[-1] == {"detector_version": "1.0.0", "installed": []}
+    assert fake.checks[-1] == {"detector_version": DETECTOR_VERSION, "installed": []}
 
 
 def test_apply_update_rollback_and_cleanup(client, fake, env):

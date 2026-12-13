@@ -10,6 +10,8 @@ from app import jobs
 from app.jobs import JobManager, Busy, BadState
 
 FAKE = str(Path(__file__).parent / "fake_worker.py")
+# process groups (os.killpg/getpgid), /proc and the `sleep` binary used by fake_worker: Linux (the container) only
+linux_only = pytest.mark.skipif(sys.platform == "win32", reason="needs POSIX process groups and /proc (runs in the Linux container)")
 
 
 def cmd(job, resume):
@@ -60,6 +62,7 @@ def test_failed_job_reports_error(jm, monkeypatch):
     assert j["state"] == "failed" and "code 1" in j["error"]
 
 
+@linux_only
 def test_one_job_at_a_time_and_cancel_kills_process_group(jm, cfg, monkeypatch):
     monkeypatch.setenv("FAKE_MODE", "hang")
     j = jm.start("train", {})
@@ -77,6 +80,7 @@ def test_one_job_at_a_time_and_cancel_kills_process_group(jm, cfg, monkeypatch):
         jm.cancel(j["id"])
 
 
+@linux_only
 def test_interrupted_detection_on_restart(cfg, monkeypatch):
     monkeypatch.setenv("FAKE_MODE", "hang")
     m1 = JobManager(cfg, worker_cmd=cmd, monitor_interval=0.2)

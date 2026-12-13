@@ -2,4 +2,4 @@
 
 # Reported to the update server on every check. TODO(software-updates): a separate updater component will compare this
 # with the software release offered in the check reply ("software", null for now) and replace the detector image.
-DETECTOR_VERSION = "1.0.0"
+DETECTOR_VERSION = "1.1.0"

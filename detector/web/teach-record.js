@@ -1,7 +1,7 @@
-/* Train tab: RECORD step (camera capture + upload) and SELECT step (selection progress + frame grid) */
+/* Teach section: RECORD step (camera capture + upload) and SELECT step (selection progress + frame grid) */
 (function () {
   'use strict';
-  var TU = TrainUI, L = TU.L, api = TU.api, h = TU.h, S = TU.S, cfg = TU.cfg;
+  var TU = TeachUI, L = TU.L, api = TU.api, h = TU.h, S = TU.S, cfg = TU.cfg;
   var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
   var ROLE_TITLE = { train: 'Session 1 (training)', val: 'Session 2 (validation): move to a DIFFERENT background' };
 
@@ -24,7 +24,7 @@
       recBtn.hidden = s !== 'idle' && s !== 'error'; stopBtn.hidden = !rec;
       box.querySelector('#recDot').hidden = !rec; coach.textContent = rec ? L.coachTip(0) : (s === 'idle' ? 'Get the object ready. ' + (role === 'val' ? 'Go to a DIFFERENT background.' : 'Hold it in front of the camera.') : coach.textContent);
     }
-    // own camera (no Detect page to borrow it from); picker + brightness live here too
+    // own camera (detection is stopped while teaching); picker + brightness live here too
     var camSel = h('select', { id: 'recCam', 'aria-label': 'Camera', onchange: function () { camera(camSel.value); } });
     var brIn = h('input', { type: 'range', min: '0.6', max: '2.5', step: '0.1', id: 'recBright', 'aria-label': 'Brightness' }), brV = h('b');
     function setBright(x) { brIn.value = x; brV.textContent = (+x).toFixed(1); pv.style.setProperty('--b', x); try { localStorage.setItem('yc_bright', x); } catch (e) { /* ignore */ } }

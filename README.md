@@ -3,13 +3,15 @@
 Browser webcam -> YOLO26 object detection (CPU, ONNX Runtime) with boxes + names drawn on an overlay canvas.
 
 ## Modules
-Three independent modules, each with its own API, image and data volume. Trainer and detector have **no runtime connection**: the only contract is an exported **model package** (zip: `model.onnx` + `manifest.json`). The update server carries packages from the company to customers (trainer publishes, detectors poll). Details: [docs/architecture.md](docs/architecture.md).
+Three independent modules, each with its own API, image and data volume. Trainer and detector have **no runtime connection**. The contracts are an exported **model package** (zip: `model.onnx` + `manifest.json`) and a customer **submission** (zip: a taught object's labelled frames). The update server carries both: customers send taught objects to the company, the company publishes models back (detectors only make outgoing requests). Details: [docs/architecture.md](docs/architecture.md).
 
 | Module | What | UI | API | Port (127.0.0.1 only) |
 |---|---|---|---|---|
-| **detector** (`detector/`) | onnxruntime CPU inference, COCO Fast/Accurate + installed custom models. The only thing customers receive. | `/detect/` | `/api/detect/{ws,models,info,health,updates}` (+ temporary `models/import`, `DELETE models/{id}`) | `DETECT_PORT` |
-| **trainer** (`trainer/`) | record, label (SAM2), train YOLO26-seg on CPU, **export** / **publish** model packages; admin views of published releases and customers. Company only. | `/train/` | `/api/train/*` | `TRAIN_PORT` |
-| **update server** (`update-server/`) | stores published releases per model key, answers detector check-ins ("anything new for me?"), serves packages. Company only; later on the internet behind HTTPS. | none (API only) | `/api/updates/*` | `UPDATE_PORT` |
+| **detector** (`detector/`) | onnxruntime CPU inference, COCO Fast/Accurate + installed custom models; **Teach a new object** (record, outline with SAM2, review, send to the company). The only thing customers receive. | `/detect/` (tabs Detect / Teach a new object) | `/api/detect/{ws,models,info,health,updates}`, `/api/detect/teach/*` (+ temporary `models/import`, `DELETE models/{id}`) | `DETECT_PORT` |
+| **trainer** (`trainer/`) | imports customer submissions from the update server, augmentation + dataset build, trains YOLO26-seg on CPU (started by hand), **export** / **publish** model packages; admin views of published releases and customers. No camera. Company only. | `/train/` (Objects / Train / Results) | `/api/train/*` | `TRAIN_PORT` |
+| **update server** (`update-server/`) | stores published releases per model key, answers detector check-ins ("anything new for me?"), serves packages; receives customer submissions (taught objects) for the trainer. Company only; later on the internet behind HTTPS. | none (API only) | `/api/updates/*` | `UPDATE_PORT` |
+
+Flow: **detector** Teach (Objects -> Record -> Select -> Outline -> Review -> Send) -> **update server** stores the submission -> **trainer** imports it (every 60 s or "Check for new objects") -> Train (manual) -> Publish -> **detector** "Update available" -> Update now.
 
 ## Run / stop
 - Customer (detector only): Windows `.\up.ps1`, Linux `./up.sh` -> prints `http://localhost:<DETECT_PORT>/detect/`.
@@ -17,14 +19,22 @@ Three independent modules, each with its own API, image and data volume. Trainer
 - Stop: `.\down.ps1` / `./down.sh` (stops all profiles; volumes `detector-data` / `trainer-data` / `update-data` are kept).
 - The scripts pick random free ports and write them to `.env` (other `.env` settings are kept). Plain compose: `docker compose up -d --build` (detector, port 18081) or `docker compose --profile company up -d --build` (also trainer 18082, update server 18083). All settings: [.env.example](.env.example).
 
+## Teach a new object (detector) -> company
+1. Detect page, tab **Teach a new object** (only when the detector has `UPDATE_SERVER_URL` + `UPDATE_CLIENT_KEY`; otherwise the tab explains why it is unavailable). Opening it stops live detection: only one camera stream at a time.
+2. Objects (name, max 5 in progress) -> **Record** (30 s, session 1 = training; session 2 = validation on a different background, recommended) -> **Select** (blur/duplicate filter) -> **Outline** (click the object, right-click/Shift+click = background; SAM2 propagates through all frames) -> **Review** (accept/reject, ranges, flags, extra outline) -> **Send**.
+3. Send builds a submission zip (accepted / usable labels only) and uploads it with the detector's client key (`POST /api/updates/submissions`). Only after the update server's receipt matches (submission id + SHA-256) are the object's frames, labels, thumbnails and jobs deleted locally; the object is listed under "Sent to the company". A failed send keeps everything.
+4. SAM2 (PyTorch + Ultralytics) runs only in separate teaching subprocesses, never in the detection process (which stays onnxruntime-only). Outlining is CPU-heavy; the UI says so. The detector's memory limit is 4g because of it (`DETECTOR_TEACH=0` switches teaching off).
+5. The trainer imports new submissions every `SUBMISSIONS_POLL_S` (60 s) or on **Check for new objects**, converts them into its object store and then **deletes them on the update server**. Training is always started by hand.
+- No consent/privacy notice yet (TODO before customer rollout).
+
 ## Model updates (publish -> "Update available" -> "Update now")
-1. Trainer, Results: **Publish** on a model. Pick the **model key** (the model line, default = slug of the name, e.g. `pen-mouse`; publish a retrained model under the same key and it becomes the next release), optional notes and customers (empty = all).
+1. Trainer, Results: **Publish** on a model. Pick the **model key** (the model line, default = slug of the name, e.g. `pen-mouse`; publish a retrained model under the same key and it becomes the next release), optional notes and customers (empty = all; prefilled with the customers whose submissions are in the model's dataset, still editable).
 2. Each detector with `UPDATE_SERVER_URL` + `UPDATE_CLIENT_KEY` checks the update server at startup and every `check_interval_s` (default 6 h). New models / newer releases appear as a banner in the Detect UI.
 3. The customer presses **Update now**: the detector downloads the package, verifies its checksum, installs it with the normal validated installer and only then removes the older release of that key. **Versions** lets the customer switch to any other published release (older = rollback); this needs the update server to be reachable.
 - Updates are optional and never automatic. Manually imported models are never touched. Detectors only make outgoing requests; trainer and detector never talk to each other.
 - Trainer, Results also shows **Published** (unpublish) and **Customers** (last check-in, detector version, installed releases).
 - Customer detector: set `UPDATE_SERVER_URL` (the company's HTTPS URL, later) and the customer's `UPDATE_CLIENT_KEY` in `.env`; add `customer:key` to `UPDATE_CLIENT_KEYS` on the update server.
-- First build downloads torch/ultralytics (export stage, not shipped in the detector) and takes a while.
+- First build downloads torch/ultralytics (export stage, and since teaching moved to the detector also the runtime image for SAM2) plus the SAM2 weights, and takes a while.
 
 ## Detector
 - python:3.11-slim + onnxruntime/numpy/opencv-headless + FastAPI/uvicorn (no torch). Loads `fast.onnx` (yolo26n-seg) and `accurate.onnx` (yolo26s-seg), exported to ONNX (640, NMS-free end-to-end head) in a throwaway build stage. Raw [4+nc,anchors] output is also supported (decode + NMS).
@@ -35,10 +45,12 @@ Three independent modules, each with its own API, image and data volume. Trainer
   - Support CLI (always available): `docker exec -i yolo-cam-detector python -m app.install_model - < package.zip` (also `--list`, `--remove <id>`, `--replace`).
   - **Temporary** Detect UI button "Import model" / `POST /api/detect/models/import` (raw zip body or multipart field `file`, max 200 MB) and a "Remove" control / `DELETE /api/detect/models/{id}` (built-in COCO models cannot be removed). Same validation + atomic install code as the CLI. Controlled by env **`DETECTOR_ALLOW_IMPORT`** (default `1`; `0` -> both endpoints return 403 and the UI hides the controls). Remote model updates (above) are the official path; customer builds can switch the import off.
   - **There is no authentication yet**: anyone who can reach the detector port can import or remove models. Keep the port published on 127.0.0.1 / trusted networks only.
-- Read-only root FS, tmpfs `/tmp`, `cap_drop: ALL`, no-new-privileges, non-root (uid 10001), mem limit 2g, healthcheck on `/api/detect/health`.
+- Teaching (`detector/app/teach/`, data in `/data/teach/`, API `/api/detect/teach/*`): ported from the trainer. SAM2 (`sam2.1_t.pt`, MobileSAM fallback; weights baked into the image under `/weights`) runs in `python -m app.teach.sam_server` (persistent, released after `SAM_IDLE_S`) and `python -m app.teach.worker` (frame selection / propagation, one job at a time). Every state-changing teach route is same-origin only. Env: `DETECTOR_TEACH`, `TEACH_THREADS`, `SAM_IDLE_S`, `TEACH_MAX_SUBMISSION_MB`.
+- Read-only root FS, tmpfs `/tmp`, `cap_drop: ALL`, no-new-privileges, non-root (uid 10001), mem limit 4g (SAM2 for teaching; 2g is enough with `DETECTOR_TEACH=0`), healthcheck on `/api/detect/health`.
 
 ## Trainer
-Record an object, click once to outline it, let SAM2 label the rest, train locally on CPU, then **Export** the model package from the Results table and install it on a detector (see above). Contract and API: [docs/train-spec.md](docs/train-spec.md); measured CPU speeds: [docs/train-benchmark.md](docs/train-benchmark.md).
+Three pages, no camera: **Objects** (objects received from customers: customer, name, received date, frame/label counts, thumbnails, delete; "Check for new objects"), **Train** (pick objects, augmentation, dataset build, training; started by hand) and **Results** (models, Export, Publish, Published, Customers). Recording and labelling happen on the customer's detector (above). When two customers send the same class name, each of them becomes `<name>-<customer>` in the dataset and model (the Objects page warns). Contract and API: [docs/train-spec.md](docs/train-spec.md); measured CPU speeds: [docs/train-benchmark.md](docs/train-benchmark.md).
+- The image no longer contains SAM (only the YOLO26 seg weights + fonts).
 - Torch threads default to the CPUs the container can really use (`TORCH_THREADS` to use fewer). There is no hard `cpus:` limit in compose any more (it failed on machines with fewer cores); add one in a `compose.override.yaml` if you want to cap CPU time.
 - The Ultralytics fonts are baked into the image (training works offline).
 
@@ -46,10 +58,10 @@ Record an object, click once to outline it, let SAM2 label the rest, train local
 Change `FAST_WEIGHTS` / `ACCURATE_WEIGHTS` build args in `detector/Dockerfile` (e.g. yolo11n.pt / yolo11s.pt), then rebuild.
 
 ## Tests
-- Detector: `docker build --target test ./detector` (pytest: inference, server/WS, registry, installer, import). Locally: `cd detector && python -m pytest tests` with `requirements.txt` + `requirements-dev.txt`.
+- Detector: `docker build --target test ./detector` (pytest: inference, server/WS, registry, installer, import, teaching API + send with a fake SAM worker; no torch needed). Locally: `cd detector && python -m pytest tests` with `requirements.txt` + `requirements-dev.txt`.
 - Trainer: `docker build --target test ./trainer` (pytest, no torch needed).
 - Update server: `docker build --target test ./update-server`. Locally: `cd update-server && python -m pytest tests` with `requirements.txt` + `requirements-dev.txt`.
-- JS (node, no npm): `node --test detector/tests/web/tracker.test.js detector/tests/web/detectlib.test.js trainer/tests/web/trainlib.test.js`.
+- JS (node, no npm): `node --test detector/tests/web/tracker.test.js detector/tests/web/detectlib.test.js detector/tests/web/teachlib.test.js trainer/tests/web/trainlib.test.js`.
 - E2E/benchmark: `python tests/e2e.py <DETECT_PORT>` (needs `websockets`).
 
 ## Troubleshooting
@@ -96,4 +108,6 @@ Options: `--stab low|medium|high`, `--thr 0.35,0.5`, `--ex 0|none|both`, `--trac
 This project's own code is released under the [MIT License](LICENSE).
 
 The detector and trainer images install [Ultralytics](https://github.com/ultralytics/ultralytics) (AGPL-3.0) and download Ultralytics and SAM2 model weights at build time. Those components keep their own licenses and are not covered by the MIT license above. Review them before redistributing the images.
+
+**Important:** since "Teach a new object" moved into the detector, the **customer** detector runtime image itself now contains Ultralytics (AGPL-3.0) and PyTorch (used only by the teaching subprocesses). The licensing of distributing that image to customers must be reviewed before any customer rollout (options: an Ultralytics enterprise license, or replacing the Ultralytics SAM wrapper with Meta's own `sam2` package).
 

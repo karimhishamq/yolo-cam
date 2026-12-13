@@ -1,8 +1,8 @@
-"""API-side manager of the persistent SAM worker subprocess (lazy start, serialised requests, idle shutdown)."""
+"""API-side manager of the persistent interactive SAM worker subprocess (lazy start, serialised requests, idle shutdown).
+The worker (app.teach.sam_server) is a separate process: SAM never runs in the detector's inference process."""
 import json
 import os
 import queue
-import signal
 import subprocess
 import sys
 import threading
@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 from . import resources
+from .util import kill_group
 
 
 class SamUnavailable(Exception):
@@ -37,13 +38,13 @@ class SamServer:
     def _spawn(self):
         env = dict(os.environ)
         t = str(max(2, self.cfg.threads - 2))
-        env.update(OMP_NUM_THREADS=t, MKL_NUM_THREADS=t, TORCH_THREADS=t, DATA_DIR=str(self.cfg.data),
+        env.update(OMP_NUM_THREADS=t, MKL_NUM_THREADS=t, TORCH_THREADS=t, TEACH_DATA=str(self.cfg.data),
                    WEIGHTS_DIR=str(self.cfg.weights), PYTHONUNBUFFERED="1")
-        cmd = self.cmd or [sys.executable, "-m", "app.sam_server"]
+        cmd = self.cmd or [sys.executable, "-m", "app.teach.sam_server"]
         self.q = queue.Queue()
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                                      bufsize=1, env=env, start_new_session=True,
-                                     cwd=str(Path(__file__).resolve().parent.parent))
+                                     cwd=str(Path(__file__).resolve().parent.parent.parent))
         threading.Thread(target=self._reader, args=(self.proc, self.q), daemon=True).start()
         t0 = time.time()
         while True:
@@ -75,10 +76,7 @@ class SamServer:
         p, self.proc = self.proc, None
         if p is None:
             return
-        try:
-            os.killpg(os.getpgid(p.pid), signal.SIGKILL)
-        except (OSError, ProcessLookupError):
-            pass
+        kill_group(p)
         try:
             p.wait(timeout=5)
         except Exception:

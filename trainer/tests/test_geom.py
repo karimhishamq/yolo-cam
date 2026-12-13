@@ -2,7 +2,6 @@ import numpy as np
 
 from imgs import ellipse_poly
 from app import geom
-from app.propagate import finalize_labels, plan_segments
 from app.util import read_json
 
 
@@ -71,29 +70,3 @@ def test_validate_polygon():
         geom.validate_polygon([[0, 0], [1, 0]], 100, 100)
     with pytest.raises(ValueError):
         geom.validate_polygon([[0, 0], [1, 0], [2, 0]], 100, 100)
-
-
-def test_plan_segments():
-    assert plan_segments(10, [3]) == [(3, [3, 4, 5, 6, 7, 8, 9]), (3, [3, 2, 1, 0])]
-    segs = plan_segments(10, [2, 8])
-    cover = sorted({i for _, ix in segs for i in ix})
-    assert cover == list(range(10))
-    assert plan_segments(10, [0], "forward") == [(0, list(range(10)))]
-    assert plan_segments(10, [9], "both")[1][1][0] == 9
-
-
-def test_finalize_labels_status_and_manual_kept(tmp_path):
-    order = ["a", "b", "c"]
-    res = {"a": {"polygon": ellipse_poly(100, 100, 30, 30), "area": 2800.0, "bbox": [70, 70, 130, 130]},
-           "b": {"polygon": None, "area": 0.0, "bbox": None},
-           "c": {"polygon": ellipse_poly(110, 100, 30, 30), "area": 2800.0, "bbox": [80, 70, 140, 130], "multi_blob": True}}
-    (tmp_path / "labels").mkdir()
-    s = finalize_labels(tmp_path, order, res, {"a"}, 640, 480)
-    la, lb, lc = (read_json(tmp_path / "labels" / f"{k}.json") for k in order)
-    assert la["seed"] and la["status"] == "auto" and lb["status"] == "rejected" and "lost" in lb["flags"]
-    assert lc["status"] == "auto" and "multi_blob" in lc["flags"]
-    lb["status"], lb["manual"] = "accepted", True
-    from app.util import write_json_atomic
-    write_json_atomic(tmp_path / "labels" / "b.json", lb)
-    s2 = finalize_labels(tmp_path, order, res, {"a"}, 640, 480)
-    assert read_json(tmp_path / "labels" / "b.json")["status"] == "accepted" and s2["kept_manual"] == 1

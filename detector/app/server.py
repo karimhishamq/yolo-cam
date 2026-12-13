@@ -15,6 +15,9 @@ Remote model updates (app.updates; only when UPDATE_SERVER_URL is set, NOT gated
   GET  /api/detect/updates                  {enabled, last_check, last_error, available:[offers], models:[per key: releases]}
   POST /api/detect/updates/check            check now (rate-limited)
   POST /api/detect/updates/{key}/apply      optional JSON {"release": N} (default: latest offered; older = rollback)
+Teach a new object (app.teach; needs UPDATE_SERVER_URL + UPDATE_CLIENT_KEY, switch off with DETECTOR_TEACH=0):
+  /api/detect/teach/*   record -> select -> outline (SAM2) -> review -> send to the company (see app/teach/api.py).
+  SAM2 (torch/ultralytics) runs ONLY in teaching subprocesses; this process and its inference pool never import torch.
 """
 import asyncio
 import json
@@ -66,6 +69,11 @@ class Settings:
     update_max_mb: int = 300              # UPDATE_MAX_MB: largest package download accepted
     update_min_manual_s: float = 5.0      # "check now" rate limit
     update_start_delay_s: float = 3.0     # first check this long after startup
+    teach: bool = True                    # DETECTOR_TEACH (default "1"): "Teach a new object" (also needs update_url + key)
+    weights: Path = Path("/weights")      # WEIGHTS_DIR: SAM weights for teaching (baked into the image)
+    teach_threads: int = 0                # TEACH_THREADS: torch threads of teaching jobs (0 = CPUs available)
+    sam_idle_s: float = 300.0             # SAM_IDLE_S: release the interactive SAM worker after this idle time
+    teach_max_submission_mb: int = 500    # TEACH_MAX_SUBMISSION_MB
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -78,7 +86,16 @@ class Settings:
                    max_import_mb=int(e.get("DETECTOR_MAX_IMPORT_MB") or 200),
                    web=Path(e.get("DETECTOR_WEB") or WEB_DIR),
                    update_url=(e.get("UPDATE_SERVER_URL") or "").strip(), update_key=(e.get("UPDATE_CLIENT_KEY") or "").strip(),
-                   update_check_s=int(e.get("UPDATE_CHECK_S") or 21600), update_max_mb=int(e.get("UPDATE_MAX_MB") or 300))
+                   update_check_s=int(e.get("UPDATE_CHECK_S") or 21600), update_max_mb=int(e.get("UPDATE_MAX_MB") or 300),
+                   teach=e.get("DETECTOR_TEACH", "1").strip().lower() not in ("0", "false", "no", "off"),
+                   weights=Path(e.get("WEIGHTS_DIR") or "/weights"), teach_threads=int(e.get("TEACH_THREADS") or 0),
+                   sam_idle_s=float(e.get("SAM_IDLE_S") or 300), teach_max_submission_mb=int(e.get("TEACH_MAX_SUBMISSION_MB") or 500))
+
+    def teach_config(self):
+        from .teach.config import TeachConfig, threads_from
+        return TeachConfig(data=self.data / "teach", weights=self.weights, threads=threads_from(self.teach_threads or None),
+                           sam_idle_s=self.sam_idle_s, update_url=self.update_url.strip().rstrip("/"), client_key=self.update_key,
+                           max_submission_mb=self.teach_max_submission_mb, enabled=self.teach)
 
 
 def _default_loader(path, names, threads):
@@ -179,7 +196,8 @@ def infer(det, data, conf, exclude=frozenset()):
 
 
 # ---------------- app ----------------
-def create_app(settings: Settings | None = None, loader=None, update_transport=None) -> FastAPI:
+def create_app(settings: Settings | None = None, loader=None, update_transport=None, teach_worker_cmd=None, teach_sam_cmd=None) -> FastAPI:
+    """teach_worker_cmd / teach_sam_cmd: test hooks replacing the teaching subprocesses (fake workers, no torch)."""
     s = settings or Settings.from_env()
     loader = loader or _default_loader
     registry = Registry(s.data / "models")
@@ -222,12 +240,39 @@ def create_app(settings: Settings | None = None, loader=None, update_transport=N
         yield
         if upd_task:
             upd_task.cancel()
+        tsam.close()
+        tjobs.close()
         loader_pool.shutdown(wait=False, cancel_futures=True)
         pool.shutdown(wait=False, cancel_futures=True)
 
     app = FastAPI(title="yolo-cam detector", lifespan=lifespan, docs_url="/api/detect/docs", openapi_url="/api/detect/openapi.json")
     app.state.settings, app.state.registry, app.state.cache, app.state.builtin = s, registry, cache, builtin
     app.state.updater = updater
+
+    # ---- Teach a new object: own store/jobs/SAM worker; heavy work only in subprocesses (never in `pool` above) ----
+    from .teach import api as teach_api
+    from .teach.jobs import JobManager as TeachJobs
+    from .teach.samclient import SamServer
+    from .teach.store import Store as TeachStore
+    tcfg = s.teach_config()
+    try:
+        tcfg.ensure()
+    except OSError as e:
+        log.warning("teaching data dir %s not writable: %s", tcfg.data, e)
+    tjobs = TeachJobs(tcfg, worker_cmd=teach_worker_cmd)
+    tsam = SamServer(tcfg, cmd=teach_sam_cmd)
+    tjobs.before_start = tsam.stop           # a select/propagate job releases the interactive SAM worker first
+    tstore = TeachStore(tcfg)
+    app.state.teach = {"cfg": tcfg, "jobs": tjobs, "sam": tsam, "store": tstore}
+
+    @app.middleware("http")
+    async def refuse_cross_site_teach(request, call_next):
+        # every state-changing teaching call (uploads, SAM clicks, label edits, deletes, Send) must come from this page
+        if request.method in ("POST", "PUT", "PATCH", "DELETE") and request.url.path.startswith("/api/detect/teach/") \
+                and not same_origin(request.headers):
+            return JSONResponse({"error": "cross-site request refused"}, status_code=403)
+        return await call_next(request)
+    teach_api.register(app, tcfg, tjobs, tsam, tstore, transport=update_transport)
 
     def ready():
         return all(k in builtin for k in s.builtin)
@@ -243,7 +288,8 @@ def create_app(settings: Settings | None = None, loader=None, update_transport=N
     def info():
         lst = registry.list()
         return JSONResponse({"service": "yolo-cam-detector", "api": API_VERSION, "ready": ready(), "threads": s.threads,
-                             "builtin": sorted(builtin), "allow_import": s.allow_import, "version": DETECTOR_VERSION, "updates": updater.enabled, "custom_models": len(lst), "default_custom": public(lst[0])["id"] if lst else None},
+                             "builtin": sorted(builtin), "allow_import": s.allow_import, "version": DETECTOR_VERSION, "updates": updater.enabled,
+                             "teach": tcfg.can_send(), "custom_models": len(lst), "default_custom": public(lst[0])["id"] if lst else None},
                             headers={"Cache-Control": "no-store"})
 
     @app.get("/api/detect/models")

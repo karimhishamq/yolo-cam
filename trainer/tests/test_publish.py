@@ -146,11 +146,12 @@ def test_same_origin_middleware_on_all_state_changing_routes(client, cfg):
         assert client.delete("/api/train/models/m1", headers=h).status_code == 403
         assert client.post("/api/train/models/m1/publish", json={}, headers=h).status_code == 403
         assert client.post("/api/train/jobs", json={"dataset_id": "d", "name": "x"}, headers=h).status_code == 403
-        assert client.post("/api/train/objects", json={"name": "x"}, headers=h).status_code == 403
-        assert client.post("/api/train/objects", content="name=x", headers={**h, "Content-Type": "text/plain"}).status_code == 403
+        assert client.post("/api/train/submissions/check", headers=h).status_code == 403
+        assert client.post("/api/train/submissions/check", content="x=1", headers={**h, "Content-Type": "text/plain"}).status_code == 403
+        assert client.delete("/api/train/objects/x", headers=h).status_code == 403
         r = client.delete("/api/train/publish/releases/bottle/2", headers=h)
         assert r.status_code == 403 and r.json() == {"error": "cross-site request refused"}
     assert client.get("/api/train/models", headers=evil).status_code == 200                    # reads stay open (same as before)
     assert (cfg.models / "m1").exists()
     assert client.delete("/api/train/models/m1", headers=same).status_code == 200
-    assert client.post("/api/train/objects", json={"name": "x"}, headers=same).status_code == 201
+    assert client.delete("/api/train/objects/x", headers=same).status_code == 404                  # passed the check: unknown object

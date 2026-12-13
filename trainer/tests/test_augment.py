@@ -7,7 +7,7 @@ import pytest
 from imgs import ellipse_poly, frame, jpeg
 from app import augment, dsbuild, geom
 from app.dataset import validate_dataset
-from app.store import Store
+import uuid
 from app.util import read_json, write_json_atomic
 
 AUG = {"scale_range": [0.6, 1.4], "rotate_deg": 15.0, "flip": True, "hsv": True, "blur_max": 1.0, "noise_max": 4.0,
@@ -82,13 +82,27 @@ def test_clean_background_excludes_object():
     assert augment.clean_background(full, ellipse_poly(160, 120, 150, 115), np.random.default_rng(1)) is None
 
 
-def make_object(cfg, name, n=12, val=True, base_seed=0, color=(30, 200, 240)):
-    st = Store(cfg)
-    o = st.create_object(name)
+def write_object(cfg, name, extra=None):
+    """object.json + sessions/ as app.submissions writes them (objects only arrive as customer submissions now)."""
+    oid = f"{name.lower()}-{uuid.uuid4().hex[:4]}"
+    (cfg.objects / oid / "sessions").mkdir(parents=True)
+    write_json_atomic(cfg.objects / oid / "object.json", {"id": oid, "name": name, "created": "2026-12-10T12:00:00Z", **(extra or {})})
+    return oid
+
+
+def write_session(cfg, oid, role):
+    sid = f"{role}-{uuid.uuid4().hex[:4]}"
+    sd = cfg.objects / oid / "sessions" / sid
+    sd.mkdir(parents=True)
+    write_json_atomic(sd / "session.json", {"id": sid, "role": role, "state": "finished", "frames": 0})
+    return sid, sd
+
+
+def make_object(cfg, name, n=12, val=True, base_seed=0, color=(30, 200, 240), extra=None):
+    oid = write_object(cfg, name, extra)
     sids = {}
     for role in ("train", "val") if val else ("train",):
-        s = st.create_session(o["id"], role)["id"]
-        sd = st.sdir(o["id"], s)
+        s, sd = write_session(cfg, oid, role)
         (sd / "selected").mkdir()
         (sd / "labels").mkdir()
         idx = []
@@ -104,7 +118,7 @@ def make_object(cfg, name, n=12, val=True, base_seed=0, color=(30, 200, 240)):
                                                                "status": "rejected" if i == 3 else "auto", "flags": [], "seed": i == 0, "w": 320, "h": 240})
         write_json_atomic(sd / "selected" / "index.json", idx)
         sids[role] = s
-    return o["id"], sids
+    return oid, sids
 
 
 def test_build_dataset_valid_no_leakage_deterministic(cfg):
@@ -165,8 +179,7 @@ def test_split_time_blocks():
 
 
 def test_build_requires_labels(cfg):
-    st = Store(cfg)
-    o = st.create_object("empty")
-    st.create_session(o["id"], "train")
+    oid = write_object(cfg, "empty")
+    write_session(cfg, oid, "train")
     with pytest.raises(ValueError):
-        dsbuild.run_build(cfg, {"object_ids": [o["id"]], "dataset_id": "x", "name": "x"})
+        dsbuild.run_build(cfg, {"object_ids": [oid], "dataset_id": "x", "name": "x"})

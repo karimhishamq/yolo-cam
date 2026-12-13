@@ -53,7 +53,7 @@ class Tracker:
         self._seg_t = now
 
     def work(self, now, done, total, phase=None):
-        """Generic item-based progress (select/propagate/dataset jobs): done of total items."""
+        """Generic item-based progress (dataset jobs): done of total items."""
         p = self.p
         if self._seg_t is None:
             self._seg_t = now

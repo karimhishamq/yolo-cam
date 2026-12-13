@@ -24,10 +24,11 @@ class Config:
     keep_models: int = 5
     min_free_disk_mb: int = 1500
     kill_grace_s: float = 5.0
-    sam_idle_s: float = 300.0
     update_url: str = ""          # UPDATE_SERVER_URL (company update server); empty -> Publish disabled
     publish_key: str = ""         # UPDATE_PUBLISH_KEY (publisher key on the update server); empty -> Publish disabled
     update_timeout_s: float = 120.0
+    submissions_poll_s: float = 0.0   # SUBMISSIONS_POLL_S (env default 60): fetch customer submissions from the update server; 0 = off
+    max_submission_mb: int = 500      # TRAINER_MAX_SUBMISSION_MB: largest submission zip accepted
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -38,9 +39,10 @@ class Config:
             threads=_threads(e.get("TORCH_THREADS")),
             keep_models=int(e.get("KEEP_MODELS", "5")),
             min_free_disk_mb=int(e.get("MIN_FREE_DISK_MB", "1500")),
-            sam_idle_s=float(e.get("SAM_IDLE_S", "300")),
             update_url=(e.get("UPDATE_SERVER_URL") or "").strip().rstrip("/"),
             publish_key=(e.get("UPDATE_PUBLISH_KEY") or "").strip(),
+            submissions_poll_s=float(e.get("SUBMISSIONS_POLL_S") or 60),
+            max_submission_mb=int(e.get("TRAINER_MAX_SUBMISSION_MB") or 500),
         )
 
     @property

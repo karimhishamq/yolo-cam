@@ -64,6 +64,27 @@ def _line(cls, poly, W, H):
     return f"{cls} " + " ".join(f"{x:.5f} {y:.5f}" for x, y in _poly_norm(poly, W, H))
 
 
+def class_names(objs):
+    """Class name per object: its class_name (the name the customer taught), else its name. Objects come from different
+    customers, so two of them may both be "pen": those become "pen-<customer>" (or "-<object id>" without a customer /
+    if still not unique). Comparison is case-insensitive (class names must be unique in the model package)."""
+    base = [str(o.get("class_name") or o["name"]) for o in objs]
+    low = [b.lower() for b in base]
+    out = []
+    for i, (b, o) in enumerate(zip(base, objs)):
+        n = b
+        if low.count(b.lower()) > 1:
+            n = f"{b}-{o['customer']}" if o.get("customer") else f"{b}-{o['id']}"
+        out.append(n)
+    seen = set()
+    for i, n in enumerate(out):
+        if n.lower() in seen:
+            n = f"{base[i]}-{objs[i]['id']}"
+            out[i] = n
+        seen.add(n.lower())
+    return out
+
+
 def load_scaled(path, work):
     img = cv2.imread(str(path))
     h, w = img.shape[:2]
@@ -89,7 +110,7 @@ def run_build(cfg, params, progress=lambda done, total, phase=None: None):
         objs.append(o)
     if not objs:
         raise ValueError("no objects")
-    names = [o["name"] for o in objs]
+    names = class_names(objs)
     # ---- 1) collect eligible labels and the train/val partition per object ----
     parts = []      # per class: {"train":[(sdir,fid,poly)], "val":[...], "train_session":..}
     for ci, o in enumerate(objs):
@@ -248,6 +269,7 @@ def run_build(cfg, params, progress=lambda done, total, phase=None: None):
         if c["train_original"] + c["train_augmented"] < 20:
             warnings.append(f"class '{n}' has only {c['train_original'] + c['train_augmented']} training instances")
     build = {"id": did, "name": params.get("name"), "created": now_iso(), "classes": names, "object_ids": [o["id"] for o in objs],
+             "customers": sorted({o["customer"] for o in objs if o.get("customer")}),
              "settings": {"augmentation": aug, "val_policy": policy, "seed": seed, "imgsz": imgsz, "work_long_side": work},
              "counts": {**{k: counts[k] for k in ("train_images", "val_images", "train_background", "val_background")},
                         "per_class": per_class, "augmented_images": made, "augmented_skipped": skipped,

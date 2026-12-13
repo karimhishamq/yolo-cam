@@ -3,6 +3,7 @@
 Single source of truth for phases 2/3. **P1** = implemented and tested in phase 1 (`trainer/`). **P2** = data pipeline (implemented, phase 2), **P3** = web UI + detector integration (implemented, phase 3; see section 9).
 Everything lives in the `trainer` container (FastAPI, port 8800, published on 127.0.0.1:`TRAIN_PORT`; UI at `/train/`). Local only, no cloud.
 **Section 10 (module split) supersedes everything about the detector link, `active.json` and activation below.**
+**Section 11 (teaching moved to the detector) supersedes sections 4.1-4.2, 6 steps 1-4 and the recording/labelling parts of 8 and 9:** recording, frame selection, SAM2 outlining and review now run in the **detector** (`detector/app/teach/`, API prefix `/api/detect/teach`, data `/data/teach/`). The trainer receives the results as customer submissions through the update server.
 
 ## 1. Rules
 - API process stays light: **never import torch/ultralytics in `app/main.py` or modules it imports**. Heavy work = subprocess (`python -m app.worker <kind> <job_dir>`), own process group, cancel = kill group. Add new worker kinds in `app/worker.py` (kind name == job `type`).
@@ -33,7 +34,7 @@ label line:  <cls> x1 y1 x2 y2 x3 y3 ...   (normalized 0..1, >=3 points, area > 
 Validator errors: missing yaml/dirs, no images, unparsable line, class not in names, <3 points, coords outside 0..1, zero-area polygon, **a class with 0 train or 0 val instances**. Warnings: <20 train instances of a class, orphan labels. Validation set must come from the `val`-role sessions (different backgrounds); fallback: last 20% time-block of train frames (never random split - near-duplicate frames leak) with a warning in `build.json`.
 
 ## 4. REST API (prefix `/api/train`)
-### 4.1 Objects / sessions / frames (P2)
+### 4.1 Objects / sessions / frames (P2) - MOVED to the detector (`/api/detect/teach`, section 11); the trainer keeps only read-only object routes
 | Method + path | Request -> Response |
 |---|---|
 | POST `/objects` | {name} -> 201 {id,name,sessions:[]}; max 5 objects (409) |
@@ -46,7 +47,7 @@ Validator errors: missing yaml/dirs, no images, unparsable line, class not in na
 | POST `.../sessions/{sid}/select` | {target:60, min_sharpness?} -> job (type `select`): drops blurry frames (variance of Laplacian), picks diverse frames (greedy farthest-point on small image embeddings + temporal spacing), copies to `selected/` |
 | GET `.../sessions/{sid}` | status {state, frames, selected, labelled, accepted, rejected} |
 | GET `.../sessions/{sid}/frames?set=raw\|selected` , GET `.../frames/{fid}.jpg` , GET `.../thumbs/{fid}.jpg` | listing [{fid,t,sharpness,status,flags}] / image bytes |
-### 4.2 Labelling with SAM2 (P2)
+### 4.2 Labelling with SAM2 (P2) - MOVED to the detector (section 11)
 | Method + path | Request -> Response |
 |---|---|
 | POST `.../sessions/{sid}/seed` | {frame_id, points:[{x,y,label:1\|0}]} (px in frame; 1-3 points) -> {polygon:[[x,y]..], bbox, area, preview:"data:image/jpeg;base64,..."} (single-image SAM2, interactive, <~2 s) |
@@ -110,7 +111,9 @@ Uses only `accepted` labels. Copy-paste: cut the polygon from a frame, paste on 
 `trainer/app/{main,jobs,progress,worker,registry,dataset,estimate,resources,config,util}.py`, `trainer/tests/` (pytest, no torch needed), `trainer/tools/{make_pseudo_dataset,bench_sam}.py`, measurements in `docs/train-benchmark.md`.
 
 ## 8. Phase 2 (data pipeline) - as implemented (supersedes sections 4.1-4.3 where different)
-Code: `trainer/app/{store,pipeline_api,selection,samclient,sam_server,propagate,geom,augment,dsbuild}.py`; e2e client `trainer/tools/e2e_pipeline.py`.
+> Recording, selection, seed, propagate and label review described here now live in the detector (`detector/app/teach/{store,api,selection,samclient,sam_server,propagate,geom}.py`, same rules, prefix `/api/detect/teach`, module names `app.teach.sam_server` / `app.teach.worker`). The **Build** and **Jobs** parts still apply to the trainer. `trainer/tools/e2e_pipeline.py` was removed.
+
+Code (originally): `trainer/app/{store,pipeline_api,selection,samclient,sam_server,propagate,geom,augment,dsbuild}.py`; now in the trainer: `store, pipeline_api (read-only objects, datasets, storage), geom, augment, dsbuild, submissions`.
 - **Ids**: object `<slug>-<4hex>`, session `<role>-<4hex>` (one train + one val per object, 409 otherwise). Names: 1-40 chars letters/digits/space/-_. ; max 5 objects; <=400 frames/session, <=5 MB and 64..4096 px per frame (JPEG magic + decode checked); frame upload accepts 1..50 `file` parts + repeated `t`, atomic per request, response `{fid, fids, count}`.
 - `GET /objects` -> `{objects:[...]}`. `POST .../finish` body optional `{auto_select:true, target, target_min:60, target_max:100, blur_rel:0.4, min_sharpness}` -> `{state, frames, job}` (starts the `select` job; if another job is running `job:null` + `select_error`; use `POST .../select` later). `GET .../selection` = manifest (per-frame scores, drop reasons, counts captured/dropped_blur/dropped_exposure/dropped_dup/dropped_diversity/selected).
 - **Seed**: `POST .../seed {frame_id, points:[{x,y,label}], box?, extra?:bool}` -> `{polygon,bbox,area,multi_blob,preview(data URI jpeg),ms,cold_start}`. Frame must be a *selected* frame. 409 `{busy}` while any job runs; 422 if SAM finds nothing; 503 if the worker fails. Seeds saved in `seeds.json` {primary, extra[]}; `GET .../seeds`. Persistent worker `app.sam_server` (cold ~6-13 s, warm ~2 s), released after `SAM_IDLE_S` (300) idle or when any job starts; `GET /sam`, `POST /sam/stop`, `/status.sam`.
@@ -142,3 +145,11 @@ Architecture, detector API and the package format: [architecture.md](architectur
 - **Train UI** (`trainer/web/`, served by the trainer at `/train/`): `index.html` (header, job badge, toast), `base.css` (small copy of the page basics), `train.css`, `trainlib.js` (pure helpers, Node-tested in `trainer/tests/web/trainlib.test.js`), `train-api.js` (REST client incl. `exportUrl`), `train-camera.js` (own getUserMedia + camera picker; replaces the old `window.YC` bridge), `train-charts.js`, `train.js` (shell, stepper, job badge, own toast), `train-record.js` (Record with camera + brightness controls, Select), `train-label.js`, `train-train.js` (Train dashboard, Results with Export/Delete). The `#train` hash and `yc:tab` events are gone.
 - Recorded frames still get the brightness filter (`localStorage.yc_bright`, default 1.4; slider on the Record step) so the training domain matches what a detector with the same setting sees.
 - Fonts: `Arial.ttf` / `Arial.Unicode.ttf` are baked into `/usr/share/fonts/truetype/ultralytics/` (found by `check_font` via matplotlib's font list; `MPLCONFIGDIR=/tmp/matplotlib`), so dataset checks no longer download fonts at runtime.
+
+## 11. Teaching moved to the detector - as implemented (supersedes 4.1-4.2, 6 steps 1-4, the recording/labelling parts of 8 and 9)
+Details: [architecture.md](architecture.md) (detector teach API, submission format, update server routes, trainer import).
+- **Detector** "Teach a new object" tab: Objects -> Record (train session, then val session on a different background) -> Select -> Outline (SAM2 click points incl. negative clicks, propagation) -> Review (accept/reject/range, flags, re-seed) -> **Send**. Same store layout, limits (5 objects, 400 frames/session, image checks) and label rules as section 8. SAM2 runs only in the subprocesses `app.teach.sam_server` / `app.teach.worker` (torch never in the detection process). UI files: `detector/web/{teachlib,teach-api,teach-camera,teach-record,teach-label,teach}.js`, `teach.css`; tests `detector/tests/test_teach_*.py`, `detector/tests/web/teachlib.test.js`.
+- **Send** = submission zip (schema_version 1) -> `POST /api/updates/submissions` with the client key; local data is deleted only after the receipt (submission id + SHA-256) matches.
+- **Trainer** = Objects (imported, read-only) / Train / Results. `app/submissions.py` imports submissions (poll `SUBMISSIONS_POLL_S`, default 60 s, + `POST /api/train/submissions/check`), converts them into `objects/<oid>/` (object.json gains `customer`, `class_name`, `submission_id`, `received`; labels keep status auto|accepted) and deletes them on the update server. `dsbuild` is unchanged except class names: duplicates across objects become `<class_name>-<customer>`; `build.json` gains `customers`. Trainer object routes: `GET /objects`, `GET|DELETE /objects/{oid}`, read-only `.../sessions/{sid}`, frames, thumbs, preview, labels. No camera, no SAM, no `select`/`propagate` jobs in the trainer.
+- Training is started by hand; Publish is unchanged (its customers field is prefilled from the dataset's `customers`).
+

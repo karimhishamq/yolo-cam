@@ -14,13 +14,13 @@ test('fmtDur / fmtEta / fmtBytes / fmtPct', () => {
 test('jobBadgeText shows only for active jobs', () => {
   const j = { type: 'train', state: 'training', progress: { pct_total: 37.2, eta_s: 1320 } };
   assert.equal(L.jobBadgeText(j), 'Training 37% - ETA 22 min');
-  assert.equal(L.jobBadgeText({ type: 'propagate', state: 'training', progress: { pct_total: 5 } }), 'Labelling 5.0%');
+  assert.equal(L.jobBadgeText({ type: 'dataset', state: 'training', progress: { pct_total: 5 } }), 'Building dataset 5.0%');
   assert.equal(L.jobBadgeText({ type: 'train', state: 'done', progress: {} }), '');
   assert.equal(L.jobBadgeText(null), '');
 });
 
 test('pickActiveJob / pickTrainJob', () => {
-  const list = [{ id: 'a', type: 'select', state: 'done' }, { id: 'b', type: 'train', state: 'done' }, { id: 'c', type: 'train', state: 'training' }];
+  const list = [{ id: 'a', type: 'dataset', state: 'done' }, { id: 'b', type: 'train', state: 'done' }, { id: 'c', type: 'train', state: 'training' }];
   assert.equal(L.pickActiveJob(list).id, 'c'); assert.equal(L.pickTrainJob(list).id, 'c');
   assert.equal(L.pickTrainJob(list.slice(0, 2)).id, 'b'); assert.equal(L.pickActiveJob(list.slice(0, 2)), null); assert.equal(L.pickTrainJob([]), null);
 });
@@ -52,43 +52,17 @@ test('chartSeries pulls loss / mAP and tolerates gaps', () => {
   assert.deepEqual(s.map.box50, [0.5, null]); assert.deepEqual(s.map.mask, [0.2, null]); assert.deepEqual(L.chartSeries(null).epochs, []);
 });
 
-test('flag sorting puts flagged frames first, worst first', () => {
-  const labels = [{ fid: '000001', flags: [] }, { fid: '000002', flags: ['edge_touch'] }, { fid: '000003', flags: ['lost'] }, { fid: '000004', flags: [] }, { fid: '000005', flags: ['area_jump', 'low_iou'] }];
-  assert.deepEqual(L.sortLabels(labels).map(l => l.fid), ['000005', '000003', '000002', '000001', '000004']);
-  assert.equal(labels[0].fid, '000001');  // input not mutated
-  assert.equal(L.flagInfo('too_large').label, 'too large'); assert.equal(L.flagInfo('weird_new').label, 'weird new');
-});
-
-test('labelCounts: kept = accepted + auto; range selection', () => {
-  const c = L.labelCounts([{ status: 'auto', flags: [] }, { status: 'accepted', flags: ['edge_touch'] }, { status: 'rejected', flags: ['lost'] }]);
-  assert.deepEqual(c, { total: 3, accepted: 1, rejected: 1, auto: 1, flagged: 2, kept: 2 });
-  assert.deepEqual(L.fidsInRange(['a', 'b', 'c', 'd'], 'c', 'a'), ['a', 'b', 'c']); assert.deepEqual(L.fidsInRange(['a'], 'a', 'zz'), []);
-});
-
-test('polygon scaling and click mapping to image coordinates', () => {
-  assert.deepEqual(L.scalePoly([[0, 0], [640, 360]], 640, 360, 320, 180), [[0, 0], [320, 180]]);
-  assert.deepEqual(L.scalePoly([[10, 20]], 100, 100, 200, 50), [[20, 10]]);
-  const rect = { left: 100, top: 50, width: 400, height: 300 };
-  assert.deepEqual(L.clientToImage(300, 200, rect, 800, 600), { x: 400, y: 300 });
-  assert.deepEqual(L.clientToImage(0, 0, rect, 800, 600), { x: 0, y: 0 });    // outside -> clamped
-  assert.deepEqual(L.clientToImage(900, 900, rect, 800, 600), { x: 800, y: 600 });
-  const c = L.polyCentroid([[0, 0], [10, 0], [10, 10], [0, 10]]); assert.ok(Math.abs(c.x - 5) < 1e-9 && Math.abs(c.y - 5) < 1e-9);
-  assert.deepEqual(L.fitSize(1920, 1080, 960), { w: 960, h: 540 }); assert.deepEqual(L.fitSize(640, 480, 960), { w: 640, h: 480 });
-});
-
 const obj = (t, v) => ({ id: 'o', name: 'o', sessions: [t && Object.assign({ role: 'train' }, t), v && Object.assign({ role: 'val' }, v)].filter(Boolean) });
 
-test('object status and next step', () => {
-  assert.equal(L.objectStatus(obj()).key, 'new'); assert.deepEqual(L.nextStepFor(obj()), { step: 'record', role: 'train' });
-  assert.equal(L.objectStatus(obj({ state: 'recording' })).key, 'recording');
-  assert.equal(L.objectStatus(obj({ state: 'finished', selected: 0 })).key, 'select');
-  const sel = obj({ state: 'finished', selected: 60, labelled: 0 }); assert.equal(L.objectStatus(sel).key, 'outline'); assert.equal(L.nextStepFor(sel).step, 'outline');
-  const rdy = obj({ state: 'finished', selected: 60, labelled: 60, accepted: 10, auto: 40, rejected: 10 }, { state: 'finished', selected: 40, labelled: 40, auto: 30, rejected: 10 });
+test('object status, session summary, labels for imported objects', () => {
+  assert.equal(L.objectStatus(obj()).key, 'empty'); assert.equal(L.objectStatus(obj({ state: 'finished', selected: 0 })).key, 'empty');
+  assert.equal(L.objectStatus(obj({ state: 'finished', selected: 5, labelled: 5, rejected: 5 })).key, 'empty');
+  const rdy = obj({ state: 'finished', frames: 60, selected: 60, labelled: 60, accepted: 10, auto: 40, rejected: 10 }, { state: 'finished', frames: 40, selected: 40, labelled: 40, auto: 30, rejected: 10 });
   assert.equal(L.objectStatus(rdy).key, 'ready'); assert.match(L.objectStatus(rdy).text, /50 labelled frames \+ 30 validation/); assert.ok(L.isReady(rdy));
   assert.equal(L.labelledFrames(rdy), 80);
-  const needVal = obj({ state: 'finished', selected: 60, labelled: 60, auto: 50 }, { state: 'finished', selected: 40, labelled: 0 });
-  assert.deepEqual(L.nextStepFor(needVal), { step: 'outline', role: 'val' });
-  assert.equal(L.objectStatus(obj({ state: 'finished', selected: 5, labelled: 5, rejected: 5 })).key, 'review');
+  assert.equal(L.sessionSummary(rdy), 'train 50 labelled / 60 frames · validation 30 labelled / 40 frames'); assert.equal(L.sessionSummary(obj()), 'no sessions');
+  assert.equal(L.objectLabel({ id: 'pen-1a2b', name: 'Pen', customer: 'acme' }), 'Pen · acme'); assert.equal(L.objectLabel({ id: 'x-1', name: 'Cup' }), 'Cup');
+  assert.equal(L.fmtDate('2026-12-12T10:01:00Z'), '2026-12-12 10:01'); assert.equal(L.fmtDate(null), '–');
 });
 
 test('estimate card logic and warnings', () => {
@@ -102,15 +76,9 @@ test('estimate card logic and warnings', () => {
   const ready = obj({ state: 'finished', selected: 60, labelled: 60, auto: 50 }, { state: 'finished', selected: 40, labelled: 40, auto: 30 });
   assert.equal(L.approxTrainImages([ready], { copy_paste_per_image: 3, bg_only_fraction: 0.1 }), Math.round(200 * 1.1)); assert.equal(L.approxValImages([ready]), 30);
   const w = L.classWarnings([obj({ state: 'finished', accepted: 10 }), ready]);
-  assert.ok(w.some(x => /only 10 labelled/.test(x))); assert.ok(w.some(x => /no labelled validation/.test(x))); assert.ok(w.some(x => /imbalanced/.test(x))); assert.ok(w.some(x => /same kind/.test(x)));
-});
-
-test('coaching tips rotate every 7 s and quality hints', () => {
-  assert.equal(L.coachTip(0), L.TIPS[0]); assert.equal(L.coachTip(6.9), L.TIPS[0]); assert.equal(L.coachTip(7), L.TIPS[1]); assert.equal(L.coachTip(7 * L.TIPS.length), L.TIPS[0]);
-  assert.match(L.lumaHint(20), /dark/); assert.match(L.lumaHint(240), /bright/); assert.equal(L.lumaHint(120), '');
-  assert.match(L.blurHint(10, 100), /blur/); assert.equal(L.blurHint(80, 100), '');
-  const flat = new Uint8Array(100).fill(100), edge = Uint8Array.from({ length: 100 }, (_, i) => (i % 10) < 5 ? 0 : 255);
-  assert.equal(L.lapVar(flat, 10, 10), 0); assert.ok(L.lapVar(edge, 10, 10) > 1000);
+  assert.ok(w.some(x => /only 10 labelled/.test(x))); assert.ok(w.some(x => /no labelled validation/.test(x))); assert.ok(w.some(x => /imbalanced/.test(x)));
+  const dup = L.classWarnings([Object.assign(obj(), { name: 'Pen', class_name: 'pen', customer: 'a' }), Object.assign(obj(), { name: 'pen', customer: 'b' })]);
+  assert.ok(dup.some(x => /separate classes/.test(x))); assert.ok(!L.classWarnings([ready]).some(x => /separate classes/.test(x)));
 });
 
 test('escaping and error texts', () => {

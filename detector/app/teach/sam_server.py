@@ -1,5 +1,7 @@
-"""Persistent interactive SAM2 worker: python -m app.sam_server. One JSON object per line on stdin -> one per line on stdout.
-Imports torch/ultralytics (never imported by the API process). Killed by the API when idle / when a job starts."""
+"""Persistent interactive SAM2 worker: python -m app.teach.sam_server. One JSON object per line on stdin -> one per line on
+stdout. Imports torch/ultralytics (never imported by the detector's API/inference process). Killed by the API when idle /
+when a teaching job starts. Weights: WEIGHTS_DIR/sam2.1_t.pt; fallback WEIGHTS_DIR/mobile_sam.pt (MobileSAM) if SAM2
+is missing or fails to load."""
 import base64
 import json
 import os
@@ -36,7 +38,16 @@ def main():
     torch.set_num_threads(int(os.environ.get("TORCH_THREADS", "4")))
     from ultralytics import SAM
     wdir = Path(os.environ.get("WEIGHTS_DIR", "/weights"))
-    model = SAM(str(wdir / "sam2.1_t.pt"))
+    model = None
+    for w in ("sam2.1_t.pt", "mobile_sam.pt"):
+        if (wdir / w).is_file():
+            try:
+                model = SAM(str(wdir / w))
+                break
+            except Exception as e:  # noqa: BLE001 - try the fallback
+                sys.stderr.write(f"could not load {w}: {e}\n")
+    if model is None:
+        raise SystemExit(f"no SAM weights in {wdir} (sam2.1_t.pt / mobile_sam.pt)")
     # warm-up so the first click is not paying lazy init cost
     model.predict(np.zeros((64, 64, 3), np.uint8), points=[[[32, 32]]], labels=[[1]], device="cpu", verbose=False)
     out({"ready": True, "pid": os.getpid()})
