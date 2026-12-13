@@ -100,8 +100,7 @@
       if (dead()) return;
       box.textContent = ''; TU.put(box, h('h3', { text: 'Sent to the company' }));
       if (!list.length) { TU.put(box, h('p', { class: 'muted small', text: 'Nothing sent yet.' })); return; }
-      TU.put(box, h('p', { class: 'muted small', text: 'The company trains a model with these objects and publishes it to this detector as an update. Sent objects are deleted from this computer.' }),
-        h('table', { class: 'sentlist' }, h('tbody', null, L.sentRows(list).map(function (r) {
+      TU.put(box, h('table', { class: 'sentlist' }, h('tbody', null, L.sentRows(list).map(function (r) {
           return h('tr', null, h('td', null, h('b', { text: r.name })), h('td', { class: 'small muted', text: r.date }), h('td', { class: 'small', text: r.frames + ' frames' }), h('td', { class: 'small muted', title: 'Submission id', text: r.id }));
         }))));
     }).catch(function () { if (!dead()) { box.textContent = ''; TU.put(box, h('h3', { text: 'Sent to the company' }), h('p', { class: 'muted small', text: 'Could not load the list.' })); } });
