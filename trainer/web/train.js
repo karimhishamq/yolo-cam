@@ -122,12 +122,26 @@
       h('div', { class: 'row' }, trainBtn, h('button', { class: 'btn', onclick: function () { TU.go('results'); } }, 'Trained models')), stor);
     objs.forEach(function (o) { TU.put(list, row(o)); });
     upd();
-    api.submissionsStatus().then(function (st) { if (!dead) showStatus(st); }).catch(function () {});
+    // the trainer also imports in the background (every interval_s): watch its counter and redraw when objects arrive
+    var seenTotal = null, watchT = null;
+    function watch() {
+      api.submissionsStatus().then(function (st) {
+        if (dead || !st) return;
+        if (seenTotal !== null && st.imported_total > seenTotal) {
+          var n = st.imported_total - seenTotal, names = (st.recent || []).slice(0, n).map(function (x) { return x.name + ' (' + x.customer + ')'; });
+          TU.toast('Received ' + n + ' new object' + (n > 1 ? 's' : '') + (names.length ? ': ' + names.join(', ') : ''), 6000);
+          TU.refreshObjects().then(function () { if (!dead) TU.go('objects'); }).catch(function () {});
+          return;
+        }
+        seenTotal = st.imported_total; showStatus(st);
+      }).catch(function () {}).then(function () { if (!dead) watchT = setTimeout(watch, document.hidden ? 30000 : 10000); });
+    }
+    watch();
     api.storage().then(function (s) {
       if (dead) return; var used = (s.objects || []).reduce(function (n, o) { return n + (o.bytes || 0); }, 0);
       stor.textContent = 'Storage: objects ' + L.fmtBytes(used) + ' · models ' + L.fmtBytes(s.models_bytes) + ' · free disk ' + L.fmtBytes((s.free_disk_mb || 0) * 1048576);
     }).catch(function () {});
-    return function () { dead = true; };
+    return function () { dead = true; clearTimeout(watchT); };
   } };
 
   render();
