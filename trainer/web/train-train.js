@@ -340,10 +340,6 @@
       try { pub = await api.publishStatus(); } catch (e) { pub = { enabled: false, hint: 'Publish status unavailable: ' + e.message }; }
       if (dead) return; var ms = r.models || [];
       top.textContent = '';
-      TU.put(top, h('details', { class: 'card small', id: 'installHelp' }, h('summary', { text: 'How to use an exported model on a detector' }),
-        h('p', { text: 'Export downloads one .zip package. It contains only model.onnx and manifest.json (classes, input size, metrics, checksum) - never the training checkpoint or any of your images.' }),
-        h('p', { text: 'Detector UI: press "Import model" and pick the .zip (if import is enabled on that detector). Support CLI on the detector host:' }),
-        h('pre', { class: 'log', text: 'docker exec -i yolo-cam-detector python -m app.install_model - < yolo-cam-model-<name>-<version>.zip' })));
       var cur = ms.filter(function (m) { return m.id === sel; })[0] || ms[0];
       if (cur) { var idx = ms.indexOf(cur), prev = ms[idx + 1] || null; TU.put(top, metricsCard(cur, prev)); }
       list.textContent = '';
