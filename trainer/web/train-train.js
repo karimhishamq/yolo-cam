@@ -321,7 +321,7 @@
   }
   TU.steps.results = { render: function (root) {
     var err = TU.errBox(), dead = false, list = h('div'), top = h('div'), pubBox = h('div', { id: 'publishing' }), sel = S.resultModel || null, pub = null, known = [];
-    TU.put(root, h('div', { class: 'row sp' }, h('div', null, h('h2', { text: 'Results & models' }), h('p', { class: 'muted', text: 'Export a model as a package (model.onnx + manifest.json) and install it on a detector, or Publish it to the update server so customer detectors are offered it. The trainer never changes a running detector by itself.' }))), err, top, list, pubBox);
+    TU.put(root, h('div', { class: 'row sp' }, h('div', null, h('h2', { text: 'Results & models' }))), err, top, list, pubBox);
     function metricsCard(m, prev) {
       var rows = MET.filter(function (r) { return metricVal(m.metrics, r[0]) != null; });
       var card = h('div', { class: 'card', id: 'resultCard' }, h('div', { class: 'row sp' }, h('h3', { text: 'Result: ' + m.name }), h('span', { class: 'pill info', text: 'best epoch ' + (m.best_epoch || '?') + ' · ' + L.fmtDur(m.seconds) })));
