@@ -187,9 +187,38 @@ def validate_submission(path):
         return meta, res
 
 
+def existing_names(cfg) -> set:
+    """Lower-cased names already used by objects in the trainer (class_name and display name)."""
+    out = set()
+    for d in cfg.objects.iterdir() if cfg.objects.exists() else []:
+        o = read_json(d / "object.json") if d.is_dir() and not d.name.startswith(".") else None
+        if o:
+            out.update(str(o.get(k) or "").lower() for k in ("class_name", "name") if o.get(k))
+    return out
+
+
+def unique_name(base: str, taken) -> str:
+    """Owner's rule: "pen" is free -> "pen"; taken -> "pen2"; also taken -> "pen3"; ... (case-insensitive, max 40)."""
+    taken = {t.lower() for t in taken}
+    if base.lower() not in taken:
+        return base
+    n = 2
+    while True:
+        suffix = str(n)
+        cand = base[:40 - len(suffix)].rstrip() + suffix
+        if cand.lower() not in taken:
+            return cand
+        n += 1
+
+
 def import_submission(cfg, path, customer, received=None):
-    """Validate + convert a submission zip into objects/<oid>/ (staged in objects/.tmp-*, then renamed). Returns object.json."""
+    """Validate + convert a submission zip into objects/<oid>/ (staged in objects/.tmp-*, then renamed). Returns object.json.
+    The object gets a name no other trainer object has (pen, pen2, pen3...); the name the customer typed is kept as
+    taught_name. Callers serialise imports (Importer.lock), so two imports cannot pick the same name."""
     meta, sessions = validate_submission(path)
+    taught = meta["object"]["class_name"] or meta["object"]["name"]
+    taken = existing_names(cfg)
+    name, cname = unique_name(meta["object"]["name"], taken), unique_name(taught, taken)
     cfg.objects.mkdir(parents=True, exist_ok=True)
     oid = f"{ascii_slug(meta['object']['name'])}-{uuid.uuid4().hex[:4]}"
     while (cfg.objects / oid).exists():
@@ -216,7 +245,7 @@ def import_submission(cfg, path, customer, received=None):
                 write_json_atomic(sd / "selected" / "index.json", idx)
                 write_json_atomic(sd / "session.json", {"id": sid, "role": role, "state": "finished", "started": meta.get("created"),
                                                         "frames": len(rows), "source": "submission"})
-        o = {"id": oid, "name": meta["object"]["name"], "class_name": meta["object"]["class_name"], "customer": customer,
+        o = {"id": oid, "name": name, "class_name": cname, "taught_name": taught, "customer": customer,
              "submission_id": meta["submission_id"], "created": str(meta.get("created") or "")[:40] or None,
              "received": received, "imported": now_iso(), "detector_version": str(meta.get("detector_version") or "")[:40] or None,
              "source": "submission"}

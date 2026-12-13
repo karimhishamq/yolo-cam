@@ -117,8 +117,9 @@ TODO(privacy): consent notice before Send (not implemented; owner decision).
   `submission_id`, `received` in object.json), records it in `/data/imports.json` and then **deletes it on the update
   server** (the update server is a mailbox, not an archive). Idempotent: an id already in imports.json is only deleted
   remotely, never imported twice. `GET /api/train/submissions` = importer status.
-- Duplicate class names across customers: every object whose class name occurs more than once (case-insensitive) is
-  trained as `<class_name>-<customer>`; the Objects page warns. The Publish dialog's customers field is prefilled with
+- Duplicate names: on import every object gets a name no other trainer object has (case-insensitive): "pen" if free,
+  else "pen2", else "pen3", ... (`submissions.unique_name`); the name the customer typed is kept as `taught_name`. That
+  name is the class name in the dataset and the published model. `dsbuild` numbers repeats the same way as a safety net. The Publish dialog's customers field is prefilled with
   the customers whose objects are in the model's dataset (`customers` in the dataset's build.json), still editable.
 - Models: `/data/models/<id>/{model.onnx, best.pt, meta.json}` in its own volume. `GET/DELETE /api/train/models[/{id}]`,
   **`GET /api/train/models/{id}/export`** -> the package (download; `X-Model-Sha256` header). Nothing is "activated" anywhere.

@@ -218,17 +218,23 @@ def test_dsbuild_from_imported_objects_disambiguates_class_names(cfg):
         p = cfg.data / f"{cust}.zip"
         p.write_bytes(data)
         ids.append(submissions.import_submission(cfg, p, cust, "2026-12-12T10:01:00Z")["id"])
+    # a third "Pen" while "pen" and "pen2" exist -> "pen3"; the name the customer typed is kept as taught_name
+    p = cfg.data / "gamma.zip"
+    p.write_bytes(make_zip("Pen", "pen", n_train=12, n_val=6)[1])
+    third = submissions.import_submission(cfg, p, "gamma", "2026-12-12T10:02:00Z")
+    assert (third["name"], third["class_name"], third["taught_name"]) == ("Pen3", "pen3", "pen")
     b = dsbuild.run_build(cfg, {"object_ids": ids, "name": "pens", "dataset_id": "dp", "imgsz": 320, "seed": 2,
                                 "augmentation": {"copy_paste_per_image": 1, "bg_only_fraction": 0.1}}, lambda *a: None)
     rep = validate_dataset(cfg.datasets / "dp")
     assert rep["ok"], rep["errors"]
-    assert rep["names"] == ["pen-acme", "pen-beta"] and b["classes"] == ["pen-acme", "pen-beta"] and b["customers"] == ["acme", "beta"]
+    assert rep["names"] == ["pen", "pen2"] and b["classes"] == ["pen", "pen2"] and b["customers"] == ["acme", "beta"]
     assert b["counts"]["original_train_images"] == 24 and b["counts"]["val_images"] == 12
     # a single object keeps its plain class name
     b1 = dsbuild.run_build(cfg, {"object_ids": ids[:1], "name": "pen", "dataset_id": "d1", "imgsz": 320,
                                  "augmentation": {"copy_paste_per_image": 0, "bg_only_fraction": 0}}, lambda *a: None)
     assert b1["classes"] == ["pen"] and b1["customers"] == ["acme"]
-    assert dsbuild.class_names([{"id": "a-1", "name": "Pen"}, {"id": "b-2", "name": "pen"}]) == ["Pen-a-1", "pen-b-2"]
+    assert dsbuild.class_names([{"id": "a-1", "name": "Pen"}, {"id": "b-2", "name": "pen"}, {"id": "c-3", "name": "pen2"}]) == ["Pen", "pen2", "pen22"]
+    assert submissions.unique_name("cup", {"Cup", "cup2", "CUP3"}) == "cup4" and submissions.unique_name("x" * 40, {"x" * 40}) == "x" * 39 + "2"
 
 
 def wait_job(c, jid, timeout=120):

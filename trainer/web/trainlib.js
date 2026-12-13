@@ -130,7 +130,7 @@
     if (ns.length > 1 && Math.max.apply(null, ns) > 3 * Math.min.apply(null, ns)) w.push('Classes are imbalanced (more than 3x difference in labelled frames).');
     var names = {}, dup = [];
     objs.forEach(function (o) { var k = String(o.class_name || o.name).toLowerCase(); if (names[k]) dup.push(o.class_name || o.name); names[k] = 1; });
-    if (dup.length) w.push('Several selected objects are called "' + dup[0] + '": they become separate classes named "<name>-<customer>".');
+    if (dup.length) w.push('Several selected objects are called "' + dup[0] + '": they are numbered in the model ("pen", "pen2", "pen3"...).');
     return w;
   }
   // GET /estimate response -> what the card shows

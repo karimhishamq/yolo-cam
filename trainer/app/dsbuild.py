@@ -65,22 +65,14 @@ def _line(cls, poly, W, H):
 
 
 def class_names(objs):
-    """Class name per object: its class_name (the name the customer taught), else its name. Objects come from different
-    customers, so two of them may both be "pen": those become "pen-<customer>" (or "-<object id>" without a customer /
-    if still not unique). Comparison is case-insensitive (class names must be unique in the model package)."""
-    base = [str(o.get("class_name") or o["name"]) for o in objs]
-    low = [b.lower() for b in base]
-    out = []
-    for i, (b, o) in enumerate(zip(base, objs)):
-        n = b
-        if low.count(b.lower()) > 1:
-            n = f"{b}-{o['customer']}" if o.get("customer") else f"{b}-{o['id']}"
+    """Class name per object: its class_name, else its name. Imports already give every object a unique name (pen, pen2,
+    pen3... see submissions.unique_name); as a safety net, a name repeated within one build is numbered the same way.
+    Comparison is case-insensitive (class names must be unique in the model package)."""
+    from .submissions import unique_name
+    out, seen = [], set()
+    for o in objs:
+        n = unique_name(str(o.get("class_name") or o["name"]), seen)
         out.append(n)
-    seen = set()
-    for i, n in enumerate(out):
-        if n.lower() in seen:
-            n = f"{base[i]}-{objs[i]['id']}"
-            out[i] = n
         seen.add(n.lower())
     return out
 

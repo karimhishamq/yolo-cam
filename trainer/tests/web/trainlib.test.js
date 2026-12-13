@@ -78,7 +78,7 @@ test('estimate card logic and warnings', () => {
   const w = L.classWarnings([obj({ state: 'finished', accepted: 10 }), ready]);
   assert.ok(w.some(x => /only 10 labelled/.test(x))); assert.ok(w.some(x => /no labelled validation/.test(x))); assert.ok(w.some(x => /imbalanced/.test(x)));
   const dup = L.classWarnings([Object.assign(obj(), { name: 'Pen', class_name: 'pen', customer: 'a' }), Object.assign(obj(), { name: 'pen', customer: 'b' })]);
-  assert.ok(dup.some(x => /separate classes/.test(x))); assert.ok(!L.classWarnings([ready]).some(x => /separate classes/.test(x)));
+  assert.ok(dup.some(x => /numbered in the model/.test(x))); assert.ok(!L.classWarnings([ready]).some(x => /numbered in the model/.test(x)));
 });
 
 test('escaping and error texts', () => {
