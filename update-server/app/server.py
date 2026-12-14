@@ -22,17 +22,23 @@ Routes of an unconfigured role answer 503 (health keeps working). Keys must be >
   GET    /api/updates/submissions                    publisher  list of received submissions (meta.json of each)
   GET    /api/updates/submissions/{customer}/{id}/package  publisher  the zip (X-Submission-Sha256); marks it fetched
   DELETE /api/updates/submissions/{customer}/{id}    publisher  delete (the trainer does this after importing it)
-  POST   /api/updates/software                       publisher  raw zip (application/zip) = signed detector software package;
-                                                                query notes?, customers? (comma list; empty = all) -> release
+  POST   /api/updates/software                       publisher  raw zip (application/zip) = signed software package of the
+                                                                detector OR the trainer (kind from its manifest); query
+                                                                notes?, customers? (comma list; empty = all; detector only)
   GET    /api/updates/software                       publisher  all published detector versions (newest first)
-  DELETE /api/updates/software/{version}             publisher  unpublish
-  GET    /api/updates/software/{version}/package     client     the zip of a visible version (any, older too; 404 otherwise)
+  DELETE /api/updates/software/{version}             publisher  unpublish a detector version
+  GET    /api/updates/software/{version}/package     client     the zip of a visible detector version (any, older too; 404 otherwise)
+  GET    /api/updates/trainer-software               publisher  all published trainer versions (newest first; the trainer's
+                                                                "System updates" tab lists them with the publisher key)
+  DELETE /api/updates/trainer-software/{version}     publisher  unpublish a trainer version
+  GET    /api/updates/trainer-software/{version}/package  publisher  the trainer package (client keys: 401, never visible)
   GET    /api/updates/health
 Run: python -m uvicorn app.server:app --host 0.0.0.0 --port 8900
 
-Detector software (app/software.py): the check request carries detector_base + software_running, the reply's "software"
-lists every version visible to the customer ({version, requires_base, notes, published, package_sha256, package_bytes});
-the detector decides what it can install (base) and verifies the company signature itself. UPDATE_SOFTWARE_PUBKEY
+Software (app/software.py): the check request carries detector_base + software_running, the reply's "software" lists every
+DETECTOR version visible to the customer ({version, requires_base, notes, published, package_sha256, package_bytes}; never
+trainer versions); the detector decides what it can install (base) and verifies the company signature itself. Trainer
+versions are company-internal: publisher key only. UPDATE_SOFTWARE_PUBKEY
 (optional) makes this server reject packages whose signature does not verify. TODO(signing): model packages, app/package.py.
 """
 import asyncio
@@ -182,6 +188,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app):
         store.ensure()
+        moved = sw.migrate()                    # software/<V<n>> (detector-only layout) -> software/detector/<V<n>>
+        if moved:
+            log.info("moved detector software versions to software/detector/: %s", ", ".join(moved))
         # multipart uploads spool to disk: keep them in the data volume, not the small RAM-backed /tmp
         tempfile.tempdir = str(store.tmp)
         if not s.publish_key:
@@ -387,7 +396,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             filename=f"yolo-cam-{key}-r{release}.zip",
                             headers={"X-Package-Sha256": rel["package_sha256"], "Cache-Control": "no-store"})
 
-    # ---------------- detector software (signed code packages, see app/software.py) ----------------
+    # ---------------- software (signed code packages of the detector and the trainer, see app/software.py) ----------------
     def parse_customers(raw) -> list:
         customers = []
         for c in str(raw or "").split(","):
@@ -436,7 +445,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             try:
                 info = await run_in_threadpool(inspect_software, tmp, sw_pub)
             except SoftwarePackageError as e:
-                raise ApiError(422, f"invalid detector package: {e}")
+                raise ApiError(422, f"invalid software package: {e}")
+            if info["manifest"]["kind"] == "trainer" and custs:
+                raise ApiError(422, "customers do not apply to trainer versions (company-internal; only the trainer sees them)")
             try:
                 rel = await run_in_threadpool(sw.publish, Path(tmp), info, notes, custs, h.hexdigest(), total, now_iso())
             except SoftwareConflict as e:
@@ -447,8 +458,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except OSError:
                 pass
         unknown = [c for c in custs if c not in s.client_keys.values()]
-        log.info("published detector %s (base %s, %d bytes, signature %s, customers=%s)", rel["version"], rel["requires_base"],
-                 total, "verified" if rel["signature_verified"] else "not checked", custs or "all")
+        log.info("published %s %s (base %s, %d bytes, signature %s, customers=%s)", rel["kind"], rel["version"], rel["requires_base"],
+                 total, "verified" if rel["signature_verified"] else "not checked",
+                 (custs or "all") if rel["kind"] == "detector" else "company-internal")
         return JSONResponse({**rel, "warnings": [f"unknown customer(s): {', '.join(unknown)}"] if unknown else []}, status_code=201)
 
     @app.get("/api/updates/software")
@@ -467,10 +479,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/updates/software/{version}/package")
     def software_package(version: str, request: Request):
         customer = customer_of(request)
-        rel = sw.get(version)
+        rel = sw.get(version, "detector")
         if rel is None or not visible(rel, customer):
             raise ApiError(404, "version not found")
-        return FileResponse(sw.package_path(version), media_type="application/zip", filename=f"yolo-cam-detector-{version}.zip",
+        return FileResponse(sw.package_path(version, "detector"), media_type="application/zip", filename=f"yolo-cam-detector-{version}.zip",
+                            headers={"X-Package-Sha256": rel["package_sha256"], "Cache-Control": "no-store"})
+
+    # trainer versions: company-internal, publisher key only (the trainer's "System updates" tab, tools/publish_package.py)
+    @app.get("/api/updates/trainer-software")
+    def list_trainer_software(request: Request):
+        publisher(request)
+        return {"versions": sw.list("trainer"), "signature_check": sw_pub is not None}
+
+    @app.delete("/api/updates/trainer-software/{version}")
+    def unpublish_trainer_software(version: str, request: Request):
+        publisher(request)
+        if not sw.delete(version, "trainer"):
+            raise ApiError(404, "version not found")
+        log.info("unpublished trainer %s", version)
+        return {"deleted": {"kind": "trainer", "version": version}}
+
+    @app.get("/api/updates/trainer-software/{version}/package")
+    def trainer_software_package(version: str, request: Request):
+        publisher(request)
+        rel = sw.get(version, "trainer")
+        if rel is None:
+            raise ApiError(404, "version not found")
+        return FileResponse(sw.package_path(version, "trainer"), media_type="application/zip", filename=f"yolo-cam-trainer-{version}.zip",
                             headers={"X-Package-Sha256": rel["package_sha256"], "Cache-Control": "no-store"})
 
     # ---------------- submissions (labelled teaching data: detector -> company) ----------------

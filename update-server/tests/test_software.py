@@ -1,5 +1,6 @@
-"""Detector software packages on the update server: publish (structure, optional signature check, 409 duplicate), list,
-unpublish, auth, visibility in the check reply and the package download, client check-in fields."""
+"""Software packages on the update server: publish (structure, optional signature check, 409 duplicate), list,
+unpublish, auth, visibility in the check reply and the package download, client check-in fields; trainer packages
+(company-internal, publisher key only, never offered to or downloadable by customers); old storage layout migration."""
 import base64
 import hashlib
 import io
@@ -28,10 +29,11 @@ KEY = Ed25519PrivateKey.generate()
 KEY_B64 = base64.b64encode(KEY.public_key().public_bytes(ser.Encoding.Raw, ser.PublicFormat.Raw)).decode()
 
 
-def swpkg(version="V3", base=BASE, key=KEY, files=None, extra=None, skip=(), man=None, init_version=None):
-    files = files or {"app/__init__.py": f'DETECTOR_VERSION = "{init_version or version}"\n'.encode(), "app/server.py": b"app = None\n",
+def swpkg(version="V3", base=BASE, key=KEY, files=None, extra=None, skip=(), man=None, init_version=None, kind="detector"):
+    const, entry = ("TRAINER_VERSION", "app/main.py") if kind == "trainer" else ("DETECTOR_VERSION", "app/server.py")
+    files = files or {"app/__init__.py": f'{const} = "{init_version or version}"\n'.encode(), entry: b"app = None\n",
                       "web/index.html": b"<html></html>"}
-    m = man or {"schema_version": 1, "kind": "detector", "version": version, "requires_base": base, "created": "2026-12-14T10:00:00Z",
+    m = man or {"schema_version": 1, "kind": kind, "version": version, "requires_base": base, "created": "2026-12-14T10:00:00Z",
                 "notes": "from manifest", "files": {p: hashlib.sha256(d).hexdigest() for p, d in files.items()}}
     mb = json.dumps(m, indent=1, sort_keys=True).encode()
     sig = base64.b64encode(key.sign(mb))
@@ -70,7 +72,8 @@ def test_publish_list_duplicate_and_unpublish(client, settings):
     assert rel["version"] == "V3" and rel["requires_base"] == BASE and rel["notes"] == "Bug fixes" and rel["customers"] == []
     assert rel["package_sha256"] == hashlib.sha256(data).hexdigest() and rel["package_bytes"] == len(data) and rel["files"] == 3
     assert rel["signature_verified"] is False and rel["warnings"] == []
-    assert sorted(os.listdir(settings.data / "software" / "V3")) == ["package.zip", "release.json"]
+    assert sorted(os.listdir(settings.data / "software" / "detector" / "V3")) == ["package.zip", "release.json"]
+    assert rel["kind"] == "detector"
     r = publish(client, swpkg("V3"))
     assert r.status_code == 409 and "already published" in r.json()["error"]
     assert publish(client, swpkg("V10")).json()["notes"] == "from manifest"           # default notes from the manifest
@@ -80,7 +83,7 @@ def test_publish_list_duplicate_and_unpublish(client, settings):
     assert client.delete("/api/updates/software/V3", headers=P).status_code == 404
     assert client.delete("/api/updates/software/..", headers=P).status_code == 404
     assert [v["version"] for v in client.get("/api/updates/software", headers=P).json()["versions"]] == ["V10"]
-    assert not [p for p in os.listdir(settings.data / "software") if p.startswith(".tmp-")]      # (.del-* removal may lag on Windows: AV)
+    assert not [p for p in os.listdir(settings.data / "software" / "detector") if p.startswith(".tmp-")]      # (.del-* removal may lag on Windows: AV)
 
 
 @pytest.mark.parametrize("data,needle", [
@@ -174,7 +177,7 @@ def test_version_names_and_legacy_directories(client, settings):
     assert not any(VERSION_RE.match(v) for v in ("v1", "V0", "V01", "V1.2", "1.2.0", "V10000", "V1\n", "V\u0661", ""))
     assert version_key("V10") > version_key("V9") > version_key("1.2.0") == version_key("junk") == (-1,)
     assert publish(client, swpkg("V9")).status_code == 201 and publish(client, swpkg("V10")).status_code == 201
-    legacy = settings.data / "software" / "1.2.1"                     # published under the old x.y.z scheme
+    legacy = settings.data / "software" / "detector" / "1.2.1"        # published under the old x.y.z scheme
     legacy.mkdir()
     (legacy / "package.zip").write_bytes(b"x")
     (legacy / "release.json").write_text(json.dumps({"version": "1.2.1", "requires_base": BASE, "customers": []}))
@@ -182,3 +185,76 @@ def test_version_names_and_legacy_directories(client, settings):
     assert [a["version"] for a in check(client).json()["software"]["available"]] == ["V10", "V9"]
     assert client.get("/api/updates/software/1.2.1/package", headers=A).status_code == 404
     assert client.delete("/api/updates/software/1.2.1", headers=P).status_code == 404 and legacy.is_dir()
+
+
+def tpkg(version="V3", **kw):
+    return swpkg(version, kind="trainer", **kw)
+
+
+def test_trainer_packages_are_publisher_only(client, settings):
+    """Trainer versions: published with the publisher key next to detector versions (own directory, same version names do
+    not collide), listed / downloaded / unpublished ONLY with the publisher key, never in a customer's check reply and
+    never downloadable with a client key."""
+    t3, d3 = tpkg("V3"), swpkg("V3")
+    r = publish(client, t3, notes="Trainer fixes")
+    assert r.status_code == 201, r.text
+    assert r.json()["kind"] == "trainer" and r.json()["version"] == "V3" and r.json()["customers"] == []
+    assert sorted(os.listdir(settings.data / "software" / "trainer" / "V3")) == ["package.zip", "release.json"]
+    assert publish(client, tpkg("V3")).status_code == 409                               # duplicate within the kind
+    assert publish(client, d3).status_code == 201                                       # detector V3: other kind, no clash
+    assert publish(client, tpkg("V4"), customers="custA").status_code == 422           # no customers for trainer versions
+    # lists are separate
+    assert [v["version"] for v in client.get("/api/updates/software", headers=P).json()["versions"]] == ["V3"]
+    assert [v["kind"] for v in client.get("/api/updates/software", headers=P).json()["versions"]] == ["detector"]
+    tl = client.get("/api/updates/trainer-software", headers=P).json()
+    assert [(v["kind"], v["version"], v["notes"]) for v in tl["versions"]] == [("trainer", "V3", "Trainer fixes")]
+    # customers never see or get trainer versions
+    sw = check(client).json()["software"]
+    assert [a["version"] for a in sw["available"]] == ["V3"]
+    assert client.get("/api/updates/software/V3/package", headers=A).content == d3        # the DETECTOR package
+    for h in (A, B, {}):
+        assert client.get("/api/updates/trainer-software", headers=h).status_code == 401
+        assert client.get("/api/updates/trainer-software/V3/package", headers=h).status_code == 401
+        assert client.delete("/api/updates/trainer-software/V3", headers=h).status_code == 401
+    r = client.get("/api/updates/trainer-software/V3/package", headers=P)
+    assert r.status_code == 200 and r.content == t3 and r.headers["x-package-sha256"] == hashlib.sha256(t3).hexdigest()
+    assert client.get("/api/updates/trainer-software/V9/package", headers=P).status_code == 404
+    assert client.get("/api/updates/trainer-software/..%2Fx/package", headers=P).status_code == 404
+    # unpublishing one kind leaves the other alone
+    assert client.delete("/api/updates/trainer-software/V3", headers=P).json() == {"deleted": {"kind": "trainer", "version": "V3"}}
+    assert client.get("/api/updates/trainer-software", headers=P).json()["versions"] == []
+    assert [v["version"] for v in client.get("/api/updates/software", headers=P).json()["versions"]] == ["V3"]
+    assert client.delete("/api/updates/software/V3", headers=P).status_code == 200
+    assert client.delete("/api/updates/trainer-software/V3", headers=P).status_code == 404
+
+
+@pytest.mark.parametrize("data,needle", [
+    (tpkg(init_version="V29"), "TRAINER_VERSION"),
+    (tpkg(files={"app/__init__.py": b'TRAINER_VERSION = "V3"\n', "app/server.py": b"x", "web/index.html": b"x"}), "app/main.py"),
+    (swpkg(files={"app/__init__.py": b'TRAINER_VERSION = "V3"\n', "app/server.py": b"x"}), "DETECTOR_VERSION"),
+    (swpkg(kind="mystery"), "kind"),
+])
+def test_trainer_package_rules(client, data, needle):
+    r = publish(client, data)
+    assert r.status_code == 422 and needle in r.json()["error"], r.text
+
+
+def test_trainer_routes_need_publishing_configured(tmp_path):
+    s = Settings(data=tmp_path / "d", client_keys=parse_client_keys(f"custA:{KA}"))
+    with TestClient(create_app(s)) as c:
+        assert c.get("/api/updates/trainer-software", headers=A).status_code == 503
+        assert c.get("/api/updates/trainer-software/V3/package", headers=A).status_code == 503
+
+
+def test_old_layout_is_migrated(tmp_path):
+    """software/<V<n>>/ (before trainer packages existed) is moved to software/detector/<V<n>>/ at startup."""
+    s = Settings(data=tmp_path / "d", publish_key=PUB, client_keys=parse_client_keys(f"custA:{KA}"))
+    with TestClient(create_app(s)) as c:
+        assert publish(c, swpkg("V5")).status_code == 201
+    root = tmp_path / "d" / "software"
+    os.rename(root / "detector" / "V5", root / "V5")
+    (root / "1.2.0").mkdir()                                              # legacy names are left alone
+    with TestClient(create_app(s)) as c:
+        assert [v["version"] for v in c.get("/api/updates/software", headers=P).json()["versions"]] == ["V5"]
+        assert c.get("/api/updates/software/V5/package", headers=A).status_code == 200
+    assert (root / "detector" / "V5" / "package.zip").is_file() and not (root / "V5").exists() and (root / "1.2.0").is_dir()

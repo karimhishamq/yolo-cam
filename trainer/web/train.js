@@ -1,6 +1,8 @@
-/* Trainer UI shell: three pages (Objects, Train, Results), state restore, global job poller + header badge, Objects page.
-   Train and Results live in train-train.js. Objects are taught by customers in their detector and arrive through the
-   update server; the trainer has no camera and no labelling. */
+/* Trainer UI shell: section tabs "Train" / "System updates" (hash #updates, like the detector's tabs), the Train section's
+   three pages (Objects, Train, Results), state restore, global job poller + tab-bar badge, Objects page.
+   Train and Results live in train-train.js; System updates in system.js (opened / closed through the 'yc:system' event).
+   Objects are taught by customers in their detector and arrive through the update server; the trainer has no camera and
+   no labelling. */
 (function () {
   'use strict';
   var TU = TrainUI, L = TU.L, api = TU.api, h = TU.h, S = TU.S;
@@ -45,6 +47,25 @@
   }
   TU.render = render;
 
+  // ---- sections: Train / System updates (System updates stops nothing; switching the trainer version there restarts it) ----
+  var tabTrain = document.getElementById('tabTrain'), tabSystem = document.getElementById('tabSystem'), viewSystem = document.getElementById('viewSystem');
+  function sectionOf(hash) { return hash === '#updates' ? 'updates' : 'train'; }
+  function showSection(name) {
+    var train = name !== 'updates', was = visible;
+    tabTrain.setAttribute('aria-selected', String(train)); tabSystem.setAttribute('aria-selected', String(!train));
+    root.hidden = !train; viewSystem.hidden = train;
+    var hash = train ? '' : '#updates';
+    if (location.hash !== hash) history.replaceState(null, '', hash || location.pathname + location.search);
+    visible = train;
+    if (!train && was && cleanup) { try { cleanup(); } catch (e) { /* ignore */ } cleanup = null; }   // stop the page's timers / streams
+    if (train && !was) render();
+    window.dispatchEvent(new CustomEvent('yc:system', { detail: { open: !train } }));
+  }
+  TU.showSection = showSection;
+  tabTrain.onclick = function () { showSection('train'); };
+  tabSystem.onclick = function () { showSection('updates'); };
+  window.addEventListener('hashchange', function () { showSection(sectionOf(location.hash)); });
+
   // ---- global job poll (header badge, restore after reload) ----
   function restore(active) {
     if (hadStored && S.step !== 'objects') return;
@@ -68,7 +89,7 @@
     }
     pollT = setTimeout(poll, visible ? 3000 : 5000);
   }
-  badge.onclick = function () { if (S.active) TU.go('train'); };
+  badge.onclick = function () { if (S.active) { if (!visible) showSection('train'); TU.go('train'); } };
 
   // ---- Objects page: objects received from customers ----
   TU.steps.objects = { render: function (root) {
@@ -144,6 +165,9 @@
     return function () { dead = true; clearTimeout(watchT); };
   } };
 
-  render();
+  if (sectionOf(location.hash) === 'updates') { visible = false; root.hidden = true; viewSystem.hidden = false; tabTrain.setAttribute('aria-selected', 'false'); tabSystem.setAttribute('aria-selected', 'true'); }
+  else render();
   poll();
+  // system.js is loaded after this file: tell it whether its section is open
+  document.addEventListener('DOMContentLoaded', function () { if (!visible) window.dispatchEvent(new CustomEvent('yc:system', { detail: { open: true } })); });
 })();

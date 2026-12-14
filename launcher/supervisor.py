@@ -1,4 +1,6 @@
-"""Launcher supervisor: runs ONE detector child process and switches / falls back between detector versions.
+"""Launcher supervisor: runs ONE child process of a module (detector or trainer, launcher/modules.py) and switches / falls
+back between that module's software versions. Below, <P> is the module's env prefix (DETECTOR / TRAINER) and "health" its
+health path (/api/detect/health, /api/train/health).
 
 States (persisted in /data/software/state.json, written only here):
   current   the committed version ("builtin" = the code baked into the image under /app, or a version name "V<n>" installed
@@ -7,18 +9,20 @@ States (persisted in /data/software/state.json, written only here):
   pending   a version being TRIED after a switch request; `current` stays the old version until the trial is committed
   previous  the version that ran before `current`
 
-Switch (request.json written by the detector app, polled every second):
-  verify target (signature + hashes + base) -> stop the child (SIGTERM, then SIGKILL after DETECTOR_STOP_TIMEOUT_S) ->
-  pending = target -> start it -> trial: /api/detect/health must answer 200 within DETECTOR_SWITCH_TIMEOUT_S (60) and the
-  child must still be healthy DETECTOR_SWITCH_GRACE_S (10) later -> commit (previous = current, current = pending).
+Switch (request.json written by the app, polled every second):
+  verify target (signature + hashes + base + kind) -> stop the child (SIGTERM, then SIGKILL after <P>_STOP_TIMEOUT_S,
+  detector 8, trainer 20) -> pending = target -> start it -> trial: health must answer 200 within <P>_SWITCH_TIMEOUT_S (60)
+  and the child must still be healthy <P>_SWITCH_GRACE_S (10) later -> commit (previous = current, current = pending).
   If the child exits or never gets healthy: kill it, record {version, reason, time, rolled_back_to} as last_failure and
   start `current` again (the version that worked before).
-Crash loop of the committed version: DETECTOR_CRASH_LIMIT (3) exits within DETECTOR_CRASH_WINDOW_S (120) -> record a
+Crash loop of the committed version: 3 exits within 120 s -> record a
   failure and fall back to the built-in version (which is part of the image and always compatible). Restarts in between
   use a growing delay (1, 2, 4 ... 30 s).
 Boot: an unfinished trial (container restarted while trying a version) counts as a failed trial; an installed version
   that fails re-verification (tampered volume, other base after an image upgrade) is replaced by the built-in version and
   recorded; a NEW image (built-in version changed since the last boot) starts on its built-in version.
+SIGTERM / SIGINT (docker stop; compose `init: true` puts tini in front): the child gets SIGTERM, then SIGKILL of its
+process group after the stop timeout, then the launcher exits 0.
 """
 import os
 import signal
@@ -29,6 +33,7 @@ import urllib.request
 from pathlib import Path
 
 from . import swpkg
+from .modules import DETECTOR, get as get_module
 from .swpkg import BUILTIN, SoftwareError
 
 MAX_FAILURES = 20
@@ -39,10 +44,10 @@ def log(*a):
     print("[launcher]", *a, flush=True)
 
 
-def http_health(port, timeout=2.0):
+def http_health(port, timeout=2.0, path=DETECTOR.health_path):
     def check():
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/detect/health", timeout=timeout) as r:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=timeout) as r:
                 return r.status == 200
         except Exception:  # noqa: BLE001 - refused / 503 / timeout = not healthy (yet)
             return False
@@ -50,24 +55,27 @@ def http_health(port, timeout=2.0):
 
 
 class Supervisor:
-    def __init__(self, data, builtin_dir, pubkey_b64=None, base=None, host="0.0.0.0", port=8765, switch_timeout_s=60.0,
-                 grace_s=10.0, stop_timeout_s=8.0, crash_limit=3, crash_window_s=120.0, poll_s=1.0,
-                 spawn=None, health=None, clock=time.monotonic):
-        self.layout = swpkg.Layout(data)
+    def __init__(self, data, builtin_dir, pubkey_b64=None, base=None, host="0.0.0.0", port=None, switch_timeout_s=60.0,
+                 grace_s=10.0, stop_timeout_s=None, crash_limit=3, crash_window_s=120.0, poll_s=1.0,
+                 spawn=None, health=None, clock=time.monotonic, module=DETECTOR):
+        self.module = mod = get_module(module)
+        self.layout = swpkg.Layout(data, mod)
         self.builtin_dir = Path(builtin_dir)
-        self.builtin_version = swpkg.builtin_version(self.builtin_dir)
+        self.builtin_version = swpkg.builtin_version(self.builtin_dir, mod)
         self.base = base
         self.pub, self.pub_error = None, None
         if pubkey_b64:
             try:
                 self.pub = swpkg.load_public_key(pubkey_b64)
             except SoftwareError as e:
-                self.pub_error = f"DETECTOR_SOFTWARE_PUBKEY is invalid: {e}"
-        self.host, self.port = host, int(port)
-        self.switch_timeout_s, self.grace_s, self.stop_timeout_s = float(switch_timeout_s), float(grace_s), float(stop_timeout_s)
+                self.pub_error = f"{mod.prefix}_SOFTWARE_PUBKEY is invalid: {e}"
+        self.host, self.port = host, int(port or mod.port)
+        self.switch_timeout_s, self.grace_s = float(switch_timeout_s), float(grace_s)
+        self.stop_timeout_s = float(mod.stop_timeout_s if stop_timeout_s is None else stop_timeout_s)
         self.crash_limit, self.crash_window_s, self.poll_s = int(crash_limit), float(crash_window_s), float(poll_s)
+        self.app_target, self.uvicorn_args = mod.app, tuple(mod.uvicorn_args)
         self.spawn = spawn or self._spawn
-        self.health = health or http_health(self.port)
+        self.health = health or http_health(self.port, path=mod.health_path)
         self.clock = clock
         self.state = swpkg.default_state()
         self.child = None
@@ -96,29 +104,35 @@ class Supervisor:
         if target == BUILTIN:
             return self.builtin_dir
         if self.pub is None:
-            raise SoftwareError(self.pub_error or "no public key configured (DETECTOR_SOFTWARE_PUBKEY): installed versions cannot be verified", "key")
+            raise SoftwareError(self.pub_error or f"no public key configured ({self.module.prefix}_SOFTWARE_PUBKEY): installed "
+                                "versions cannot be verified", "key")
         if self.base is None:
-            raise SoftwareError("this image has no base id (DETECTOR_BASE)", "base")
+            raise SoftwareError(f"this image has no base id ({self.module.prefix}_BASE)", "base")
         vdir = self.layout.vdir(target)
         if not vdir.is_dir():
             raise SoftwareError(f"version {target} is not installed")
-        swpkg.verify_dir(vdir, self.pub, self.base)
+        swpkg.verify_dir(vdir, self.pub, self.base, module=self.module)
         return vdir
 
     # ---------------- child process ----------------
     def child_env(self, target, root):
+        """<P>_LAUNCHER=1, <P>_RUNNING, <P>_BUILTIN_VERSION, <P>_BUILTIN_DIR, <P>_WEB, <P>_BASE; PYTHONPATH starts with the
+        directory holding this launcher package (/app in the image) so every version can `import launcher`;
+        PYTHONDONTWRITEBYTECODE=1 keeps installed version directories byte-identical (no __pycache__)."""
+        p = self.module.prefix
         env = dict(os.environ)
         pp = env.get("PYTHONPATH")
-        env.update(DETECTOR_LAUNCHER="1", DETECTOR_RUNNING=target, DETECTOR_BUILTIN_VERSION=self.builtin_version or "",
-                   DETECTOR_BUILTIN_DIR=str(self.builtin_dir), DETECTOR_WEB=str(Path(root) / "web"), PYTHONDONTWRITEBYTECODE="1",
-                   PYTHONPATH=str(self.builtin_dir) + (os.pathsep + pp if pp else ""))   # `import launcher` from any version
+        lroot = str(Path(__file__).resolve().parent.parent)
+        env.update({f"{p}_LAUNCHER": "1", f"{p}_RUNNING": target, f"{p}_BUILTIN_VERSION": self.builtin_version or "",
+                    f"{p}_BUILTIN_DIR": str(self.builtin_dir), f"{p}_WEB": str(Path(root) / "web"), "PYTHONDONTWRITEBYTECODE": "1",
+                    "PYTHONPATH": lroot + (os.pathsep + pp if pp else "")})
         if self.base:
-            env["DETECTOR_BASE"] = self.base
+            env[f"{p}_BASE"] = self.base
         return env
 
     def child_cmd(self, root):
-        return [sys.executable, "-m", "uvicorn", "app.server:app", "--app-dir", str(root), "--host", self.host, "--port",
-                str(self.port), "--ws-max-size", "8388608", "--no-access-log", "--no-server-header"]
+        return [sys.executable, "-m", "uvicorn", self.app_target, "--app-dir", str(root), "--host", self.host, "--port",
+                str(self.port), *self.uvicorn_args]
 
     def _spawn(self, target, root):
         kw = {"start_new_session": True} if os.name == "posix" else {}
@@ -140,7 +154,7 @@ class Supervisor:
                 self.trial = None
             self.save()
             return self.start(BUILTIN)
-        log(f"starting detector {target} ({self.builtin_version if target == BUILTIN else target}) from {root}")
+        log(f"starting {self.module.kind} {target} ({self.builtin_version if target == BUILTIN else target}) from {root}")
         self.child, self.running = self.spawn(target, root), target
         return target
 
@@ -149,10 +163,10 @@ class Supervisor:
         if p is None or p.poll() is not None:
             return
         try:
-            p.terminate()                                    # SIGTERM: uvicorn shuts down gracefully (teach processes too)
+            p.terminate()                                    # SIGTERM: uvicorn shuts down gracefully (its subprocesses too)
             p.wait(timeout=self.stop_timeout_s)
         except subprocess.TimeoutExpired:
-            log("detector did not stop in time: killing it")
+            log(f"{self.module.kind} did not stop in time: killing it")
             if os.name == "posix":
                 try:
                     os.killpg(p.pid, signal.SIGKILL)
@@ -174,12 +188,12 @@ class Supervisor:
         s = self.state
         if s["builtin_version"] != self.builtin_version:
             if s["builtin_version"] is not None and s["current"] != BUILTIN:
-                log(f"new detector installation (built-in {s['builtin_version']} -> {self.builtin_version}): starting the built-in version")
+                log(f"new {self.module.kind} installation (built-in {s['builtin_version']} -> {self.builtin_version}): starting the built-in version")
                 self._event("new_installation", version=self.builtin_version, was=s["current"])
                 s["previous"], s["current"] = s["current"], BUILTIN
             s["builtin_version"] = self.builtin_version
         if s["pending"]:
-            self._failure(s["pending"], "the detector restarted while this version was being tried", s["current"])
+            self._failure(s["pending"], f"the {self.module.kind} restarted while this version was being tried", s["current"])
             s["pending"] = s["pending_since"] = None
         self.save()
         try:                                                  # a request left over from before the restart is dropped
@@ -236,7 +250,7 @@ class Supervisor:
     def crashed(self, code):
         s, now = self.state, self.clock()
         self.crashes = [t for t in self.crashes if now - t <= self.crash_window_s] + [now]
-        log(f"detector {self.running} exited unexpectedly (code {code})")
+        log(f"{self.module.kind} {self.running} exited unexpectedly (code {code})")
         if len(self.crashes) >= self.crash_limit and s["current"] != BUILTIN:
             failed = s["current"]
             s["previous"], s["current"] = failed, BUILTIN
@@ -309,13 +323,29 @@ class Supervisor:
         return 0
 
 
-def from_env(builtin_dir=None):
+def from_env(builtin_dir=None, module=None):
+    """Supervisor configured from the environment. Module: argument, else env LAUNCHER_MODULE, else detector. Per module
+    (<P> = DETECTOR / TRAINER): <P>_SOFTWARE_PUBKEY, <P>_BASE (else /app/launcher/BASE), <P>_BUILTIN_DIR (default: the
+    directory holding this launcher package, /app), <P>_HOST, <P>_PORT, <P>_SWITCH_TIMEOUT_S (60), <P>_SWITCH_GRACE_S (10),
+    <P>_STOP_TIMEOUT_S (detector 8, trainer 20); the data volume from the module's data env (detector DETECTOR_DATA,
+    trainer DATA_DIR; default /data). Advanced overrides (same for every module): LAUNCHER_APP (uvicorn target),
+    LAUNCHER_UVICORN_ARGS (space separated, replaces the module's extra uvicorn flags), LAUNCHER_HEALTH_PATH."""
     e = os.environ
     from .base import image_base
-    return Supervisor(data=e.get("DETECTOR_DATA", "/data"),
-                      builtin_dir=builtin_dir or e.get("DETECTOR_BUILTIN_DIR") or Path(__file__).resolve().parent.parent,
-                      pubkey_b64=(e.get("DETECTOR_SOFTWARE_PUBKEY") or "").strip() or None, base=image_base(),
-                      host=e.get("DETECTOR_HOST", "0.0.0.0"), port=int(e.get("DETECTOR_PORT") or 8765),
-                      switch_timeout_s=float(e.get("DETECTOR_SWITCH_TIMEOUT_S") or 60),
-                      grace_s=float(e.get("DETECTOR_SWITCH_GRACE_S") or 10),
-                      stop_timeout_s=float(e.get("DETECTOR_STOP_TIMEOUT_S") or 8))
+    mod = get_module(module or (e.get("LAUNCHER_MODULE") or "").strip() or DETECTOR)
+    p = mod.prefix
+    port = int(e.get(f"{p}_PORT") or mod.port)
+    health_path = (e.get("LAUNCHER_HEALTH_PATH") or "").strip() or mod.health_path
+    stop = e.get(f"{p}_STOP_TIMEOUT_S")
+    sup = Supervisor(data=e.get(mod.data_env) or mod.data_default,
+                     builtin_dir=builtin_dir or e.get(f"{p}_BUILTIN_DIR") or Path(__file__).resolve().parent.parent,
+                     pubkey_b64=(e.get(f"{p}_SOFTWARE_PUBKEY") or "").strip() or None, base=image_base(mod),
+                     host=e.get(f"{p}_HOST", "0.0.0.0"), port=port,
+                     switch_timeout_s=float(e.get(f"{p}_SWITCH_TIMEOUT_S") or 60),
+                     grace_s=float(e.get(f"{p}_SWITCH_GRACE_S") or 10),
+                     stop_timeout_s=float(stop) if stop else None, health=http_health(port, path=health_path), module=mod)
+    if (e.get("LAUNCHER_APP") or "").strip():
+        sup.app_target = e["LAUNCHER_APP"].strip()
+    if e.get("LAUNCHER_UVICORN_ARGS") is not None:
+        sup.uvicorn_args = tuple(e["LAUNCHER_UVICORN_ARGS"].split())
+    return sup

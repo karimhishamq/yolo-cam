@@ -19,6 +19,7 @@ from sw_helpers import BASE, keypair, make_pkg
 
 HERE = Path(__file__).resolve().parent
 DET = HERE.parent
+LAUNCHER_PARENT = Path(swpkg.__file__).resolve().parent.parent      # /app in the image, the repo root in a checkout
 
 
 class FakeProc:
@@ -292,7 +293,7 @@ def test_child_env(rig):
     assert env["DETECTOR_LAUNCHER"] == "1" and env["DETECTOR_RUNNING"] == "V3" and env["DETECTOR_BUILTIN_VERSION"] == "V2"
     assert env["DETECTOR_BASE"] == BASE and env["PYTHONDONTWRITEBYTECODE"] == "1"
     assert env["DETECTOR_WEB"] == str(rig.lay.versions / "V3" / "web")
-    assert env["PYTHONPATH"].split(os.pathsep)[0] == str(rig.builtin)
+    assert env["PYTHONPATH"].split(os.pathsep)[0] == str(LAUNCHER_PARENT)          # `import launcher` from any version
     cmd = rig.sup.child_cmd(rig.lay.versions / "V3")
     assert cmd[1:4] == ["-m", "uvicorn", "app.server:app"] and cmd[cmd.index("--app-dir") + 1] == str(rig.lay.versions / "V3")
     assert "--ws-max-size" in cmd and "--no-access-log" in cmd
@@ -353,7 +354,7 @@ def test_real_launcher_forwards_sigterm(tmp_path):
     script = tmp_path / "run_launcher.py"
     script.write_text(
         "import sys\n"
-        f"sys.path[:0] = [{str(DET)!r}, {str(HERE)!r}]\n"
+        f"sys.path[:0] = [{str(DET)!r}, {str(HERE)!r}, {str(LAUNCHER_PARENT)!r}]\n"
         "from test_launcher import RealSup\n"
         f"sys.exit(RealSup({str(r.data)!r}, {str(r.builtin)!r}, None, 'b', port={port}, poll_s=0.2).run())\n")
     p = subprocess.Popen([sys.executable, str(script)])

@@ -1,16 +1,22 @@
-"""Detector SOFTWARE packages on the update server: structural check + storage. See docs/architecture.md, "Detector
-software updates". The rules mirror detector/launcher/swpkg.py (modules share no code on purpose).
+"""SOFTWARE packages (detector and trainer code) on the update server: structural check + storage. See
+docs/architecture.md, "Software updates". The rules mirror launcher/swpkg.py (the update server shares no code with the
+other modules on purpose).
 
+Two kinds, taken from the package's manifest ("kind"):
+  detector  offered to customers' detectors in the check reply, downloadable with a client key (visibility per customer)
+  trainer   company-internal: listed and downloadable ONLY with the publisher key (the trainer uses it); never in a check
+            reply, never downloadable with a client key
 The update server never holds the company's private signing key. It checks that a package is well-formed and carries a
 `signature` file; if UPDATE_SOFTWARE_PUBKEY (the company's public key, base64 raw 32 bytes) is set it also verifies the
-signature and rejects packages not signed by the company. The DETECTOR always verifies the signature itself (it trusts
-neither the server nor the transport).
+signature and rejects packages not signed by the company. Detectors and the trainer always verify the signature
+themselves (they trust neither the server nor the transport).
 
 Storage (own volume):
-  software/<V<n>>/package.zip       the package exactly as published
-  software/<V<n>>/release.json      version, requires_base, created, notes, customers, published, package_sha256,
-                                     package_bytes, files, signature_verified
-Staged under software/.tmp-* and renamed into place; unpublish renames to .del-* first.
+  software/<kind>/<V<n>>/package.zip     the package exactly as published
+  software/<kind>/<V<n>>/release.json    kind, version, requires_base, created, notes, customers, published,
+                                          package_sha256, package_bytes, files, signature_verified
+Staged under software/<kind>/.tmp-* and renamed into place; unpublish renames to .del-* first. Layout before the trainer
+had packages: software/<V<n>>/ (detector only) - moved to software/detector/<V<n>>/ at startup (SoftwareStore.migrate).
 """
 import base64
 import binascii
@@ -32,10 +38,19 @@ MAX_MANIFEST = 1 << 20
 MAX_SIGNATURE = 1024
 PATH_RE = re.compile(r"^(app|web)(/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}){1,8}$")
 # Detector versions are named like the git branch they are built from: "V" + 1..9999 (V1, V2 ... V10), no leading zeros,
-# ordered by the number (mirrors detector/launcher/swpkg.py). Directories with other names (e.g. legacy x.y.z) are ignored.
+# ordered by the number (mirrors launcher/swpkg.py). Directories with other names (e.g. legacy x.y.z) are ignored.
 VERSION_RE = re.compile(r"^V([1-9][0-9]{0,3})\Z")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+# per kind: version constant in app/__init__.py and the files every package must contain (mirrors launcher/modules.py)
+KINDS = {
+    "detector": {"const": "DETECTOR_VERSION", "required": ("app/__init__.py", "app/server.py")},
+    "trainer": {"const": "TRAINER_VERSION", "required": ("app/__init__.py", "app/main.py")},
+}
 INIT_VERSION_RE = re.compile(r"""^DETECTOR_VERSION\s*=\s*["']([^"'\r\n]+)["']\s*$""", re.M)
+
+
+def init_version_re(kind):
+    return re.compile(rf"""^{KINDS[kind]["const"]}\s*=\s*["']([^"'\r\n]+)["']\s*$""", re.M)
 
 
 class SoftwarePackageError(Exception):
@@ -93,7 +108,7 @@ def inspect_software(path, pub=None) -> dict:
                     raise SoftwarePackageError(f"package is larger than {MAX_TOTAL >> 20} MB uncompressed")
             for n in ("manifest.json", "signature"):
                 if n not in seen:
-                    raise SoftwarePackageError(f"package has no {n} (packages must be signed with tools/build_detector_package.py)")
+                    raise SoftwarePackageError(f"package has no {n} (packages must be signed with tools/build_package.py)")
             mb = zf.read("manifest.json")
             sig = zf.read("signature")
             if len(mb) > MAX_MANIFEST or not 1 <= len(sig) <= MAX_SIGNATURE:
@@ -104,8 +119,9 @@ def inspect_software(path, pub=None) -> dict:
                 m = json.loads(mb.decode("utf-8"))
             except (ValueError, UnicodeDecodeError) as e:
                 raise SoftwarePackageError(f"manifest.json is not valid JSON: {e}") from None
-            if not isinstance(m, dict) or m.get("schema_version") != SCHEMA_VERSION or m.get("kind") != "detector":
-                raise SoftwarePackageError("manifest: expected schema_version 1 and kind 'detector'")
+            if not isinstance(m, dict) or m.get("schema_version") != SCHEMA_VERSION or m.get("kind") not in KINDS:
+                raise SoftwarePackageError("manifest: expected schema_version 1 and kind 'detector' or 'trainer'")
+            kind = m["kind"]
             if not VERSION_RE.match(str(m.get("version") or "")):
                 raise SoftwarePackageError("manifest: 'version' must be V<n> (V1, V2, ... V9999)")
             rb = m.get("requires_base")
@@ -119,7 +135,7 @@ def inspect_software(path, pub=None) -> dict:
                 raise SoftwarePackageError("manifest: 'files' must map app/... and web/... paths to sha256")
             if set(files) != seen - {"manifest.json", "signature"}:
                 raise SoftwarePackageError("package files do not match the manifest")
-            for r in ("app/__init__.py", "app/server.py"):
+            for r in KINDS[kind]["required"]:
                 if r not in files:
                     raise SoftwarePackageError(f"package has no {r}")
             budget = MAX_TOTAL
@@ -134,9 +150,9 @@ def inspect_software(path, pub=None) -> dict:
                 budget -= size
                 if h.hexdigest() != files[n]:
                     raise SoftwarePackageError(f"sha256 of {n} does not match the manifest")
-            iv = INIT_VERSION_RE.search(zf.read("app/__init__.py").decode("utf-8", "replace"))
+            iv = init_version_re(kind).search(zf.read("app/__init__.py").decode("utf-8", "replace"))
             if not iv or iv.group(1) != m["version"]:
-                raise SoftwarePackageError("app/__init__.py DETECTOR_VERSION does not match the manifest version")
+                raise SoftwarePackageError(f"app/__init__.py {KINDS[kind]['const']} does not match the manifest version")
     except (zipfile.BadZipFile, EOFError, OSError, RuntimeError) as e:
         raise SoftwarePackageError(f"corrupt zip: {e}") from None
     return {"manifest": m, "signature_verified": pub is not None}
@@ -156,67 +172,96 @@ class Conflict(Exception):
 
 
 class SoftwareStore:
+    """Published versions of one kind per directory: software/<kind>/<version>/. Methods take `kind` (default detector)."""
+
     def __init__(self, data):
-        self.root = Path(data) / "software"
+        self.base = Path(data) / "software"
+        self.root = self.base / "detector"              # detector versions (kept as .root for callers / tests)
         self._lock = threading.Lock()
 
-    def ensure(self):
-        self.root.mkdir(parents=True, exist_ok=True)
+    def dir(self, kind) -> Path:
+        if kind not in KINDS:
+            raise ValueError(f"unknown kind {kind!r}")
+        return self.base / kind
 
-    def list(self) -> list:
-        """All published versions, newest first."""
+    def ensure(self, kind="detector"):
+        self.dir(kind).mkdir(parents=True, exist_ok=True)
+
+    def migrate(self) -> list:
+        """Move detector versions of the old layout (software/<V<n>>/) to software/detector/<V<n>>/. Returns the moved
+        names. A name that already exists in the new place is left where it is (and logged by the caller)."""
+        moved = []
+        try:
+            old = [d for d in self.base.iterdir() if d.is_dir() and VERSION_RE.match(d.name)]
+        except OSError:
+            return moved
+        if old:
+            self.ensure("detector")
+        for d in old:
+            dest = self.root / d.name
+            if not dest.exists():
+                os.rename(d, dest)
+                moved.append(d.name)
+        return moved
+
+    def list(self, kind="detector") -> list:
+        """All published versions of `kind`, newest first."""
         out = []
         try:
-            dirs = [d for d in self.root.iterdir() if d.is_dir() and VERSION_RE.match(d.name)]
+            dirs = [d for d in self.dir(kind).iterdir() if d.is_dir() and VERSION_RE.match(d.name)]
         except OSError:
             return out
         for d in dirs:
-            r = self.get(d.name)
+            r = self.get(d.name, kind)
             if r:
                 out.append(r)
         return sorted(out, key=lambda r: version_key(r["version"]), reverse=True)
 
-    def get(self, version):
-        if not VERSION_RE.match(version or ""):
+    def get(self, version, kind="detector"):
+        if not VERSION_RE.match(version or "") or kind not in KINDS:
             return None
-        d = self.root / version
+        d = self.dir(kind) / version
         try:
             r = json.loads((d / "release.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
-        return r if isinstance(r, dict) and r.get("version") == version and (d / "package.zip").is_file() else None
+        if not isinstance(r, dict) or r.get("version") != version or r.get("kind", "detector") != kind:
+            return None
+        return r if (d / "package.zip").is_file() else None
 
-    def package_path(self, version) -> Path:
-        return self.root / version / "package.zip"
+    def package_path(self, version, kind="detector") -> Path:
+        return self.dir(kind) / version / "package.zip"
 
     def publish(self, upload: Path, info: dict, notes: str, customers: list, sha: str, size: int, published: str) -> dict:
         m = info["manifest"]
-        v = m["version"]
+        v, kind = m["version"], m["kind"]
         with self._lock:
-            if self.get(v) is not None:
-                raise Conflict(f"detector version {v} is already published (unpublish it first or bump the version)")
-            self.ensure()
-            rel = {"version": v, "requires_base": m["requires_base"], "created": m.get("created"),
+            if self.get(v, kind) is not None:
+                raise Conflict(f"{kind} version {v} is already published (unpublish it first or bump the version)")
+            self.ensure(kind)
+            root = self.dir(kind)
+            rel = {"kind": kind, "version": v, "requires_base": m["requires_base"], "created": m.get("created"),
                    "notes": notes or str(m.get("notes") or ""), "customers": customers, "published": published,
                    "package_sha256": sha, "package_bytes": size, "files": len(m["files"]),
                    "signature_verified": info["signature_verified"]}
-            stage = self.root / f".tmp-{uuid.uuid4().hex[:12]}"
+            stage = root / f".tmp-{uuid.uuid4().hex[:12]}"
             stage.mkdir()
             try:
                 os.replace(upload, stage / "package.zip")
                 _write_json_atomic(stage / "release.json", rel)
-                os.rename(stage, self.root / v)
+                os.rename(stage, root / v)
                 stage = None
             finally:
                 if stage is not None:
                     shutil.rmtree(stage, ignore_errors=True)
             return rel
 
-    def delete(self, version) -> bool:
+    def delete(self, version, kind="detector") -> bool:
         with self._lock:
-            if self.get(version) is None:
+            if self.get(version, kind) is None:
                 return False
-            trash = self.root / f".del-{version}-{uuid.uuid4().hex[:8]}"
-            os.rename(self.root / version, trash)
+            root = self.dir(kind)
+            trash = root / f".del-{version}-{uuid.uuid4().hex[:8]}"
+            os.rename(root / version, trash)
             shutil.rmtree(trash, ignore_errors=True)
             return True

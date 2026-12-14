@@ -52,8 +52,11 @@ RUN pip install -r /tmp/requirements.txt
 WORKDIR /app
 COPY app/ /app/app/
 COPY web/ /app/web/
-# the launcher (container entry point, supervises the detector and switches software versions); never part of a package
-COPY launcher/ /app/launcher/
+# the launcher (container entry point, supervises the detector and switches software versions); never part of a package.
+# ONE shared package at the repo root (../launcher, also used by the trainer image), passed in as the named build context
+# "launcher": compose.yaml `additional_contexts: {launcher: ./launcher}`; by hand:
+#   docker build --build-context launcher=./launcher --target test ./detector
+COPY --from=launcher *.py /app/launcher/
 
 # --- test stage (pytest only here; no torch: the teaching tests use fake SAM / job workers) ---
 FROM base AS test
@@ -77,7 +80,7 @@ COPY --from=export /w/fast.onnx /w/accurate.onnx /models/
 ENV WEIGHTS_DIR=/weights YOLO_CONFIG_DIR=/tmp/Ultralytics MPLCONFIGDIR=/tmp/matplotlib YOLO_OFFLINE=1
 # DETECTOR_BASE: id of everything a software package does not carry (Python, libraries, system packages, launcher),
 # derived from this Dockerfile, the requirements files and launcher/*.py (see launcher/base.py). A software package runs
-# only on an image with the same base; tools/build_detector_package.py computes the same id from the working tree.
+# only on an image with the same base; tools/build_package.py --module detector computes the same id from the working tree.
 COPY Dockerfile requirements.txt requirements-teach.txt /tmp/basesrc/
 RUN python -m launcher.base /tmp/basesrc /app/launcher > /app/launcher/BASE && echo "DETECTOR_BASE $(cat /app/launcher/BASE)" \
     && rm -rf /tmp/basesrc

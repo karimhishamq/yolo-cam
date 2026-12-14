@@ -51,6 +51,8 @@ def clean_offer(o):
     """Keep a server-sent software entry only if it is well-formed (the server is not trusted blindly)."""
     if not isinstance(o, dict) or swpkg is None or swpkg.parse_version(o.get("version")) is None:
         return None
+    if o.get("kind", "detector") != "detector":         # never offer another module's package (the server does not either)
+        return None
     if not SHA_RE.match(str(o.get("package_sha256") or "")):
         return None
     pb = o.get("package_bytes")

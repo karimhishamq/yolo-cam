@@ -45,7 +45,8 @@ without a new image and without Docker socket access. Model updates stay on the 
   version**. A confirm dialog explains that the detector restarts (a few seconds; detection and teaching are interrupted);
   the page waits and reloads itself. Switching is refused while a teaching job runs. "Built-in" (the version that came
   with the installation) is always available, also without the update server.
-- How: the container runs a small **launcher** (`detector/launcher/`, part of the image, never updated) that starts the
+- How: the container runs a small **launcher** (`launcher/` at the repo root, shared with the trainer, part of the image,
+  never updated) that starts the
   detector as a child process. A switch downloads the version into the detector's volume (`/data/software/versions/`),
   verifies it, and the launcher restarts the child on it. If the new version does not answer `/api/detect/health` within
   `DETECTOR_SWITCH_TIMEOUT_S` (60 s) or exits, the launcher **goes back to the previous version by itself** and the page
@@ -56,35 +57,61 @@ without a new image and without Docker socket access. Model updates stay on the 
   only shows the version and explains why updates are off.
 - A package carries **only code** (`app/`, `web/`). New/changed Python libraries, system packages, onnxruntime/torch/SAM,
   model weights or launcher changes still need a **new detector image**. Each image has a base id (`DETECTOR_BASE`, derived
-  automatically from the Dockerfile, requirements files and launcher, see `detector/launcher/base.py`); a package made for
+  automatically from the Dockerfile, requirements files and launcher, see `launcher/base.py`); a package made for
   another base is listed as "needs a new detector installation". A new image starts on its own built-in version.
 - **Data compatibility rule**: all versions share `/data` (models, teaching data). A new version must not change data in a
   way an older version cannot read (add fields, never rename/remove them; new files only), otherwise "go back" breaks.
-- **Version names = branch names**: each detector software version is named after the git branch it is released from:
+- **Version names = branch names**: each software version is named after the git branch it is released from:
   `V1`, `V2`, `V3` ... (`V` + 1..9999, no leading zeros, uppercase `V`; ordered by the number, so `V10` is newer than
-  `V9`). Nothing else (e.g. `1.2.0`) is accepted as a version anywhere. The current code is branch `V1` = version `V1`.
+  `V9`). Nothing else (e.g. `1.2.0`) is accepted as a version anywhere. The current code is branch `V1` = detector `V1`
+  and trainer `V1`.
 
-### Releasing a detector version (company)
+## Trainer software updates ("System updates" tab of the trainer)
+The trainer updates its own code the same way (same launcher, same signed packages, same rules): the trainer page has two
+tabs, **Train** (Objects / Train / Results, unchanged) and **System updates** (`/train/#updates`) with the running version,
+**Update available -> Update now**, the dropdown of all versions (newer, older, built-in, "failed to start here"), confirm
+dialog, spinner while switching, reload when the trainer is back, rollback message after an automatic fallback.
+- Trainer versions are **company-internal**: the trainer lists and downloads them from the update server with its
+  publisher key (`UPDATE_PUBLISH_KEY`, which it already has). Customers' client keys never see or download them, and
+  detector update checks only ever list detector versions.
+- **Switching is blocked while a trainer job runs** (dataset build, training, benchmark): the tab says so and the API
+  answers 409; a version switch never kills a training. While a switch is prepared or running no job can start.
+- Env (trainer): `TRAINER_SOFTWARE_PUBKEY` (the same company public key as the detectors'; empty = updates off, the tab
+  explains why and still shows the version), `TRAINER_SWITCH_TIMEOUT_S` (60), `TRAINER_SOFTWARE_CHECK_S` (3600; 0 = only
+  the "Check for updates" button). Base id `TRAINER_BASE` = `py<python>-ul<ultralytics>-<hash of trainer/Dockerfile +
+  launcher>` (the trainer pins its libraries in its Dockerfile).
+- `docker stop` / a restart while a job runs: the trainer stops the job's worker processes and records the job as
+  **interrupted** (resumable from its last checkpoint, as before after a restart).
+
+### Releasing a version (company): detector and trainer
 The version is the branch name: release `V<n+1>` from a new branch `V<n+1>` (made from the last release branch or from
-the branch with the finished work).
+the branch with the finished work). A release of branch `V<n+1>` is **detector `V<n+1>` and trainer `V<n+1>`**, built and
+published separately (publish only the module(s) that changed, the other one simply has no newer package).
 
 1. Once, by the person who owns releases: `python tools/gen_signing_key.py` (needs `pip install cryptography==44.0.0`).
    It writes the **private key** to `~/.yolo-cam/detector-signing.key` (mode 0600; set `SIGNING_KEY_PASSPHRASE` to encrypt
-   it) and prints the **public key**. Keep the private key (and a backup) with that person: never in the repo, on the update
-   server or in the trainer. Put the public key into every detector's `.env` as `DETECTOR_SOFTWARE_PUBKEY` (and optionally the
-   update server's `UPDATE_SOFTWARE_PUBKEY`, which then refuses badly signed uploads). `up.ps1` / `up.sh` never create keys.
+   it) and prints the **public key**. One key pair signs detector and trainer packages. Keep the private key (and a backup)
+   with that person: never in the repo, on the update server or in the trainer. Put the public key into every detector's
+   `.env` as `DETECTOR_SOFTWARE_PUBKEY`, into the company `.env` as `TRAINER_SOFTWARE_PUBKEY` (and optionally the update
+   server's `UPDATE_SOFTWARE_PUBKEY`, which then refuses badly signed uploads). `up.ps1` / `up.sh` never create keys.
 2. Create the release branch and set the same name in the code, e.g. for the release after `V1`:
-   `git checkout -b V2`, set `DETECTOR_VERSION = "V2"` in `detector/app/__init__.py`, commit. Every published version
-   needs a new branch / name; a published name is never reused for other code.
-3. On that branch: `python tools/build_detector_package.py --key ~/.yolo-cam/detector-signing.key --notes "What changed"` -> `dist/yolo-cam-detector-V2.zip`
-   (only `detector/app` + `detector/web`, signed, self-checked; prints version, base, sha256). The tool refuses to build
-   when the checked-out branch is a `V<n>` branch with another name than `DETECTOR_VERSION` (`--allow-branch-mismatch`
+   `git checkout -b V2`, set `DETECTOR_VERSION = "V2"` in `detector/app/__init__.py` and `TRAINER_VERSION = "V2"` in
+   `trainer/app/__init__.py`, commit. Every published version needs a new branch / name; a published name is never reused
+   for other code.
+3. On that branch, per module: `python tools/build_package.py --module detector --key ~/.yolo-cam/detector-signing.key --notes "What changed"`
+   -> `dist/yolo-cam-detector-V2.zip`, and `python tools/build_package.py --module trainer --key ... ` -> `dist/yolo-cam-trainer-V2.zip`
+   (only `<module>/app` + `<module>/web`, signed, self-checked; prints version, base, sha256). The tool refuses to build
+   when the checked-out branch is a `V<n>` branch with another name than the version constant (`--allow-branch-mismatch`
    overrides) and only warns on other branches (main, feature branches, a copy without git).
-4. `UPDATE_PUBLISH_KEY=<publisher key> python tools/publish_detector.py --server http://localhost:<UPDATE_PORT> dist/yolo-cam-detector-<version>.zip [--customers a,b]`
-   (empty customers = all). `--list` shows published versions, `--unpublish <version>` removes one (installed copies stay).
-5. Detectors see it at their next check (or "Check for updates") in **System updates**.
-- Changed a requirements file, the Dockerfile or `detector/launcher/`? That is a new base: build and ship a new image;
-  packages built afterwards are only offered as installable to detectors running that image.
+   `tools/build_detector_package.py` still works (= `--module detector`).
+4. `UPDATE_PUBLISH_KEY=<publisher key> python tools/publish_package.py --server http://localhost:<UPDATE_PORT> dist/yolo-cam-<module>-<version>.zip [--customers a,b]`
+   (the module comes from the package; customers only for detector versions, empty = all). `--module detector|trainer --list`
+   shows published versions, `--module ... --unpublish <version>` removes one (installed copies stay).
+   `tools/publish_detector.py` still works (detector).
+5. Detectors see a detector version at their next check (or "Check for updates") in **System updates**; the trainer sees a
+   trainer version in its own **System updates** tab.
+- Changed a requirements file, a Dockerfile or `launcher/`? That is a new base (for the detector, the trainer or both):
+  build and ship a new image; packages built afterwards are only offered as installable to installations running it.
 
 ## Detector
 - python:3.11-slim + onnxruntime/numpy/opencv-headless + FastAPI/uvicorn (no torch). Loads `fast.onnx` (yolo26n-seg) and `accurate.onnx` (yolo26s-seg), exported to ONNX (640, NMS-free end-to-end head) in a throwaway build stage. Raw [4+nc,anchors] output is also supported (decode + NMS).
@@ -98,22 +125,25 @@ the branch with the finished work).
 - Teaching (`detector/app/teach/`, data in `/data/teach/`, API `/api/detect/teach/*`): ported from the trainer. SAM2 (`sam2.1_t.pt`, MobileSAM fallback; weights baked into the image under `/weights`) runs in `python -m app.teach.sam_server` (persistent, released after `SAM_IDLE_S`) and `python -m app.teach.worker` (frame selection / propagation, one job at a time). Every state-changing teach route is same-origin only. Env: `DETECTOR_TEACH`, `TEACH_THREADS`, `SAM_IDLE_S`, `TEACH_MAX_SUBMISSION_MB`.
 - Read-only root FS, tmpfs `/tmp`, `cap_drop: ALL`, no-new-privileges, non-root (uid 10001), mem limit 4g (SAM2 for teaching; 2g is enough with `DETECTOR_TEACH=0`), healthcheck on `/api/detect/health`.
 - Entry point `python -m launcher` (supervises `uvicorn app.server:app` on 8765; compose `init: true` for signal handling/reaping). Without the launcher (`python -m uvicorn app.server:app ...` as before) everything works except switching software versions.
+- Build: the shared `launcher/` package comes in as the named build context `launcher` (compose `additional_contexts`, needs Docker Compose >= 2.17 / BuildKit). By hand: `docker build --build-context launcher=./launcher --target runtime ./detector`.
 
 ## Trainer
 Three pages, no camera: **Objects** (objects received from customers: customer, name, received date, frame/label counts, thumbnails, delete; "Check for new objects"), **Train** (pick objects, augmentation, dataset build, training; started by hand) and **Results** (models, Export, Publish, Published, Customers). Recording and labelling happen on the customer's detector (above). When an object arrives with a name the trainer already has, it is numbered: pen, pen2, pen3... (that is also its class name in the model). Contract and API: [docs/train-spec.md](docs/train-spec.md); measured CPU speeds: [docs/train-benchmark.md](docs/train-benchmark.md).
 - The image no longer contains SAM (only the YOLO26 seg weights + fonts).
 - Torch threads default to the CPUs the container can really use (`TORCH_THREADS` to use fewer). There is no hard `cpus:` limit in compose any more (it failed on machines with fewer cores); add one in a `compose.override.yaml` if you want to cap CPU time.
 - The Ultralytics fonts are baked into the image (training works offline).
+- Entry point `python -m launcher --module trainer` (supervises `uvicorn app.main:app` on 8800; compose `init: true`, `stop_grace_period: 40s`). Tabs **Train** / **System updates** (trainer software updates, above). Build with the named context like the detector: `docker build --build-context launcher=./launcher --target runtime ./trainer`.
 
 ## Switching built-in models
 Change `FAST_WEIGHTS` / `ACCURATE_WEIGHTS` build args in `detector/Dockerfile` (e.g. yolo11n.pt / yolo11s.pt), then rebuild.
 
 ## Tests
-- Detector: `docker build --target test ./detector` (pytest: inference, server/WS, registry, installer, import, teaching API + send with a fake SAM worker; no torch needed). Locally: `cd detector && python -m pytest tests` with `requirements.txt` + `requirements-dev.txt`.
-- Trainer: `docker build --target test ./trainer` (pytest, no torch needed).
+- Detector: `docker build --build-context launcher=./launcher --target test ./detector` (pytest: inference, server/WS, registry, installer, import, teaching API + send with a fake SAM worker; no torch needed). Locally: `cd detector && python -m pytest tests` with `requirements.txt` + `requirements-dev.txt`.
+- Trainer: `docker build --build-context launcher=./launcher --target test ./trainer` (pytest, no torch needed). Locally: `cd trainer && python -m pytest tests` (needs fastapi, httpx, opencv-python-headless, numpy, pyyaml, cryptography).
+- The launcher lives at the repo root (`launcher/`, no tests of its own there): in a checkout each module's `tests/conftest.py` appends the repo root to `sys.path` when `<module>/launcher` does not exist; in the images it is `/app/launcher`. Its tests: `detector/tests/test_launcher.py` + `test_swpkg.py` (detector module, full state machine) and `trainer/tests/test_launcher_trainer.py` (trainer module).
 - Update server: `docker build --target test ./update-server`. Locally: `cd update-server && python -m pytest tests` with `requirements.txt` + `requirements-dev.txt`.
-- JS (node, no npm): `node --test detector/tests/web/tracker.test.js detector/tests/web/detectlib.test.js detector/tests/web/teachlib.test.js detector/tests/web/systemlib.test.js trainer/tests/web/trainlib.test.js`.
-- Detector tests include the software package format (`test_swpkg.py`), the launcher state machine with a fake child (`test_launcher.py`) and the System updates API (`test_software_api.py`); they need `cryptography` (in `requirements.txt`).
+- JS (node, no npm): `node --test detector/tests/web/tracker.test.js detector/tests/web/detectlib.test.js detector/tests/web/teachlib.test.js detector/tests/web/systemlib.test.js trainer/tests/web/trainlib.test.js trainer/tests/web/systemlib.test.js`.
+- Detector tests include the software package format (`test_swpkg.py`), the launcher state machine with a fake child (`test_launcher.py`) and the System updates API (`test_software_api.py`); they need `cryptography` (in `requirements.txt`). Trainer: `test_software_api.py` (incl. the job-running block), `test_launcher_trainer.py`. `detector/web/systemlib.js` and `trainer/web/systemlib.js` must stay identical (`trainer/tests/web/systemlib.test.js` checks it).
 - E2E/benchmark: `python tests/e2e.py <DETECT_PORT>` (needs `websockets`).
 
 ## Troubleshooting

@@ -1,4 +1,10 @@
-"""Single-heavy-job manager. Jobs run as subprocesses (own process group); state persists in /data/jobs/<id>/."""
+"""Single-heavy-job manager. Jobs run as subprocesses (own process group); state persists in /data/jobs/<id>/.
+
+Stopping the trainer (docker stop, or the launcher stopping the trainer process): the app's shutdown handler calls
+shutdown(), which stops a running job's worker process group (SIGTERM, SIGKILL after kill_grace_s) and records the job as
+"interrupted" (resumable from its last checkpoint, like after a restart) instead of leaving the workers orphaned. Software
+version switches never get here with a job running: they are refused while a job runs (app/software.py), and no job starts
+while a switch is prepared or in progress (start_guard)."""
 import collections
 import copy
 import json
@@ -26,6 +32,14 @@ class Busy(Exception):
         self.job_id = job_id
 
 
+class Blocked(Busy):
+    """No job may start right now (e.g. a trainer software switch is in progress). A Busy, so every caller answers 409."""
+
+    def __init__(self, msg):
+        Exception.__init__(self, msg)
+        self.job_id = None
+
+
 class NotFound(Exception): pass
 class BadState(Exception): pass
 
@@ -43,6 +57,9 @@ class JobManager:
         self.jobs, self.procs, self.trackers, self.tails = {}, {}, {}, {}
         self.cancelled = set()
         self.before_start = None      # optional callable run before a job process is spawned
+        self.start_guard = None       # optional callable -> reason (str) why no job may start now, or None
+        self.shutting_down = False
+        self.readers = {}
         cfg.ensure()
         self._load()
         self._stop = False
@@ -78,11 +95,19 @@ class JobManager:
                 return j["id"]
         return None
 
+    def _guard(self):
+        why = self.start_guard() if self.start_guard else None
+        if why:
+            raise Blocked(f"no job can start now: {why}")
+        if self.shutting_down:
+            raise Blocked("no job can start now: the trainer is stopping")
+
     def start(self, jtype, params, extra=None):
         with self.lock:
             a = self.active_id()
             if a:
                 raise Busy(a)
+            self._guard()
             jid = f"{jtype[:5]}-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}"
             jdir = self._jdir(jid)
             jdir.mkdir(parents=True)
@@ -104,6 +129,7 @@ class JobManager:
             a = self.active_id()
             if a:
                 raise Busy(a)
+            self._guard()
             if job["state"] not in ("interrupted", "failed", "cancelled") or not self._resumable(job):
                 raise BadState("job is not resumable (needs a train job with a saved checkpoint in state interrupted/failed/cancelled)")
             self.cancelled.discard(jid)
@@ -153,6 +179,22 @@ class JobManager:
     def close(self):
         self._stop = True
 
+    def shutdown(self, timeout=None):
+        """The trainer process is stopping: stop running job workers (whole process group) and record those jobs as
+        interrupted. Waits up to kill_grace_s + a few seconds."""
+        with self.lock:
+            self.shutting_down = True
+            running = list(self.procs.items())
+        for jid, proc in running:
+            if proc.poll() is None:
+                print(f"[trainer] stopping: interrupting job {jid} (pid {proc.pid})", flush=True)
+                self._kill(proc)
+        for jid, _ in running:
+            t = self.readers.get(jid)
+            if t is not None:
+                t.join(timeout=5.0 if timeout is None else timeout)
+        self.close()
+
     # ---------- internals ----------
     def _spawn(self, job, resume):
         jid = job["id"]
@@ -176,7 +218,9 @@ class JobManager:
         self.tails[jid].append(f"--- {'resumed' if resume else 'started'} pid {proc.pid} ---")
         job.update(state="preparing", phase="starting worker", started=job["started"] or now_iso(), pid=proc.pid)
         self._save(job)
-        threading.Thread(target=self._reader, args=(jid, proc), daemon=True).start()
+        t = threading.Thread(target=self._reader, args=(jid, proc), daemon=True)
+        self.readers[jid] = t
+        t.start()
 
     def _reader(self, jid, proc):
         log = open(self._jdir(jid) / "log.txt", "a", encoding="utf-8", errors="replace")
@@ -247,6 +291,9 @@ class JobManager:
             job, tr = self.jobs[jid], self.trackers[jid]
             if jid in self.cancelled:
                 state, phase = "cancelled", "cancelled by user"
+            elif self.shutting_down and not (rc == 0 and done_ev):
+                state, phase = "interrupted", "interrupted (trainer stopped)"
+                job["error"] = "The trainer stopped while this job was running."
             elif rc == 0 and done_ev:
                 state, phase = "done", "done"
             else:
@@ -265,6 +312,16 @@ class JobManager:
                 registry.prune(self.cfg)
 
     def _kill(self, proc):
+        if os.name != "posix":                       # no process groups (local runs on Windows): the worker itself
+            try:
+                proc.terminate()
+                proc.wait(timeout=self.cfg.kill_grace_s)
+            except (OSError, subprocess.TimeoutExpired):
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            return
         try:
             pgid = os.getpgid(proc.pid)
         except OSError:

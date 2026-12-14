@@ -10,8 +10,10 @@ node_modules/
 .idea/
 Thumbs.db
 .DS_Store
-# detector software signing: private keys (tools/gen_signing_key.py) and built packages (tools/build_detector_package.py)
+# software signing: private keys (tools/gen_signing_key.py) and built packages (tools/build_package.py)
 *.key
 *.pem
 *signing*.key*
 dist/
+# base id file written into /app/launcher at image build time (never committed)
+launcher/BASE

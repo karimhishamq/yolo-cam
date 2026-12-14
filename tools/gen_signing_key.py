@@ -1,12 +1,13 @@
-"""Generate the company's ed25519 key pair for signing detector software packages (run ONCE, by a person).
+"""Generate the company's ed25519 key pair for signing detector and trainer software packages (run ONCE, by a person).
 
     python tools/gen_signing_key.py [--out ~/.yolo-cam/detector-signing.key]
 
 Writes the PRIVATE key (PEM, PKCS#8; encrypted when env SIGNING_KEY_PASSPHRASE is set) with mode 0600 and prints the
 PUBLIC key (base64 of the raw 32 bytes). The private key never goes into the repo, the update server or the trainer:
-keep it (and a backup) with the person who releases detector versions. The public key goes to every detector as
-DETECTOR_SOFTWARE_PUBKEY (and optionally to the update server as UPDATE_SOFTWARE_PUBKEY). Losing the private key means
-new packages need a new key pair, and every detector a new DETECTOR_SOFTWARE_PUBKEY.
+keep it (and a backup) with the person who releases versions. The public key goes to every detector as
+DETECTOR_SOFTWARE_PUBKEY, to the trainer as TRAINER_SOFTWARE_PUBKEY (and optionally to the update server as
+UPDATE_SOFTWARE_PUBKEY). Losing the private key means new packages need a new key pair, and every detector / the trainer a
+new public key.
 
 Needs `cryptography` (pip install cryptography==44.0.0).
 """
@@ -40,6 +41,7 @@ def main(argv=None):
     print()
     print(f"public key (base64): {pub}")
     print(f"  detector .env:       DETECTOR_SOFTWARE_PUBKEY={pub}")
+    print(f"  trainer (company):   TRAINER_SOFTWARE_PUBKEY={pub}")
     print(f"  update server .env:  UPDATE_SOFTWARE_PUBKEY={pub}   (optional: reject unsigned uploads)")
     return 0
 

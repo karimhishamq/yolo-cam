@@ -11,6 +11,9 @@ services:
     build:
       context: ./detector
       target: runtime
+      # the shared launcher package (repo root launcher/, also used by the trainer): COPY --from=launcher in the Dockerfile
+      additional_contexts:
+        launcher: ./launcher
     image: yolo-cam-detector:latest
     container_name: yolo-cam-detector
     restart: unless-stopped
@@ -59,9 +62,17 @@ services:
     build:
       context: ./trainer
       target: runtime
+      additional_contexts:
+        launcher: ./launcher             # shared launcher package (see the detector service)
     image: yolo-cam-trainer:latest
     container_name: yolo-cam-trainer
     restart: unless-stopped
+    # tini as PID 1 + the launcher (python -m launcher --module trainer) as its child, which supervises the trainer process
+    # and switches trainer software versions ("System updates" tab). 40 s: on stop the trainer ends uvicorn (open
+    # progress streams after 5 s), stops a running job's worker processes (SIGTERM, SIGKILL after 5 s) and records the
+    # job as interrupted; the launcher kills it after 20 s at the latest.
+    init: true
+    stop_grace_period: 40s
     read_only: true
     tmpfs: [/tmp]
     mem_limit: 4g
@@ -76,8 +87,17 @@ services:
       # Import customer submissions from the update server (publisher key) every N s; 0 = only the "Check for new
       # objects" button. Imported submissions are DELETED on the update server after a verified import.
       SUBMISSIONS_POLL_S: ${SUBMISSIONS_POLL_S:-60}
+      # Trainer SOFTWARE updates ("System updates" tab): the company's ed25519 PUBLIC key (the same key pair as the
+      # detectors', tools/gen_signing_key.py). Empty = updates off (the tab only shows the version). Trainer versions are
+      # listed and downloaded from the update server with UPDATE_PUBLISH_KEY (customers never see them). Switching is
+      # blocked while a trainer job runs.
+      TRAINER_SOFTWARE_PUBKEY: ${TRAINER_SOFTWARE_PUBKEY:-}
+      # A newly chosen version must answer /api/train/health within this many seconds, else the launcher rolls back.
+      TRAINER_SWITCH_TIMEOUT_S: ${TRAINER_SWITCH_TIMEOUT_S:-60}
+      # Look for new trainer versions every N seconds (0 = only the "Check for updates" button)
+      TRAINER_SOFTWARE_CHECK_S: ${TRAINER_SOFTWARE_CHECK_S:-3600}
     volumes:
-      - trainer-data:/data
+      - trainer-data:/data           # objects, datasets, jobs, models, /data/software (trainer versions + launcher state)
     ports:
       - "127.0.0.1:${TRAIN_PORT:-18082}:8800"
     cap_drop: [ALL]
@@ -104,11 +124,11 @@ services:
       # Max size of one customer submission (taught object, POST /api/updates/submissions). Uploads are streamed to disk,
       # so the 256m memory limit is enough.
       UPDATE_MAX_SUBMISSION_MB: ${UPDATE_MAX_SUBMISSION_MB:-500}
-      # Optional: the company's detector-signing PUBLIC key; if set, detector software uploads with a bad signature are
-      # refused (detectors verify the signature themselves either way). The private key never comes here.
+      # Optional: the company's signing PUBLIC key; if set, detector and trainer software uploads with a bad signature are
+      # refused (detectors and the trainer verify the signature themselves either way). The private key never comes here.
       UPDATE_SOFTWARE_PUBKEY: ${UPDATE_SOFTWARE_PUBKEY:-}
     volumes:
-      - update-data:/data            # published model releases + detector versions, customer check-ins and received submissions (never shared)
+      - update-data:/data            # published model releases + detector/trainer versions, customer check-ins and received submissions (never shared)
     ports:
       - "127.0.0.1:${UPDATE_PORT:-18083}:8900"
     networks: [internal]

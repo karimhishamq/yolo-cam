@@ -4,6 +4,11 @@ from pathlib import Path
 
 os.environ["TRAINER_NO_AUTOAPP"] = "1"
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+# The launcher package: /app/launcher in the image (next to app/, found through the line above); in a repository checkout
+# it is the shared package at the repository root (../../launcher), so the repo root is appended (after the module dir).
+_REPO = Path(__file__).resolve().parent.parent.parent
+if not (Path(__file__).resolve().parent.parent / "launcher").is_dir() and (_REPO / "launcher" / "swpkg.py").is_file():
+    sys.path.append(str(_REPO))
 
 import pytest
 

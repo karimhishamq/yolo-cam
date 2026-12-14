@@ -65,7 +65,7 @@ All POST/DELETE endpoints and the WebSocket refuse cross-site requests (`Origin`
 - Env: `DETECTOR_DATA`, `FAST_MODEL`, `ACCURATE_MODEL`, `DETECTOR_THREADS` (default: CPU count), `CUSTOM_MODEL_CACHE`,
   `DETECTOR_ALLOW_IMPORT` (default 1), `DETECTOR_MAX_IMPORT_MB` (default 200), `UPDATE_SERVER_URL` (empty = updates off),
   `UPDATE_CLIENT_KEY`, `UPDATE_CHECK_S` (default 21600; the server's `check_interval_s` overrides it; floor 10 s),
-  `UPDATE_MAX_MB` (default 300). `DETECTOR_VERSION` (code constant in `app/__init__.py`, now "V1" = the name of the branch it is released from, see "Detector software updates") is reported on every check and is the version of packages built from the tree.
+  `UPDATE_MAX_MB` (default 300). `DETECTOR_VERSION` (code constant in `app/__init__.py`, now "V1" = the name of the branch it is released from, see "Software updates") is reported on every check and is the version of packages built from the tree.
 - Update client: `app/updates.py` (background task in the server lifespan: first check ~3 s after startup, then every
   interval, retry within 5 min after a failure; never crashes the app, errors are kept in `last_error`). The same check
   carries `detector_base` + `software_running` and feeds the reply's `software` list to `app/software.py`.
@@ -114,7 +114,8 @@ TODO(privacy): consent notice before Send (not implemented; owner decision).
 
 ## Trainer (`trainer/`, company only)
 - FastAPI, port 8800; heavy work in subprocesses (see [train-spec.md](train-spec.md)). UI: `web/` at `/train/` (`/` redirects),
-  three pages: **Objects** (imported customer objects, read-only: customer, name, received, frame/label counts, thumbnails,
+  two tabs like the detector's: **Train** and **System updates** (`#updates`, trainer software updates, see "Software
+  updates" below). The Train tab has three pages: **Objects** (imported customer objects, read-only: customer, name, received, frame/label counts, thumbnails,
   delete, "Check for new objects"), **Train** (dataset build + training, started by hand), **Results** (models, Export,
   Publish, Published, Customers). No camera, no SAM: recording and labelling moved to the detector.
 - Import (`app/submissions.py`; uses `UPDATE_SERVER_URL` + `UPDATE_PUBLISH_KEY`): every `SUBMISSIONS_POLL_S` (default 60;
@@ -142,6 +143,28 @@ TODO(privacy): consent notice before Send (not implemented; owner decision).
   server's message. UI (Results step): "Publish" per model (dialog: key, notes, customers), "Published" (Unpublish) and
   "Customers" (last check-in, detector version, installed key+release vs latest) sections.
 - All trainer POST/PUT/PATCH/DELETE `/api/*` routes refuse cross-site requests (middleware; `Origin` must match `Host`).
+- Trainer software updates (`app/software.py`, "System updates" tab; same mechanism as the detector's, see "Software updates"):
+
+| Method + path | Notes |
+|---|---|
+| GET `/api/train/system` | same fields as `/api/detect/system` plus `job_running:{id, type, name, phase}\|null`, `blocked` (text while a job runs, else null), `checking`, `check_interval_s` |
+| POST `/api/train/system/check` | lists the trainer versions on the update server now (`GET /api/updates/trainer-software`, publisher key) -> the view. 503 no update server / publisher key; 502 unreachable or key refused |
+| POST `/api/train/system/apply` | `{"version": "V<n>"\|"builtin"}` -> **202** `{switching_to, request, system}`. **409 while a trainer job runs** (dataset build, training, benchmark: a switch never kills a job), switch in progress, already running, other base, updates off; 404 not offered; 422 bad version / checksum / signature / not a trainer package; 502; 503 |
+
+  While a switch is prepared (download) or requested / being tried by the launcher, `JobManager.start_guard` refuses new
+  jobs (409 "the trainer software is switching ..."); the check for running jobs and the switch request are made under the
+  job manager's lock, so a job cannot slip in between. Env: `TRAINER_SOFTWARE_PUBKEY` (empty = off), `TRAINER_SWITCH_TIMEOUT_S`
+  (60), `TRAINER_SOFTWARE_CHECK_S` (3600; 0 = button only), `TRAINER_SOFTWARE_KEEP` (5), `TRAINER_SOFTWARE_MAX_MB` (50);
+  set by the launcher: `TRAINER_LAUNCHER`, `TRAINER_RUNNING`, `TRAINER_BUILTIN_VERSION`, `TRAINER_BUILTIN_DIR`, `TRAINER_WEB`,
+  `TRAINER_BASE`. `GET /api/train/health` also returns `version` and `running`.
+- Stopping the trainer (`docker stop`, or the launcher stopping the trainer process for any reason): uvicorn runs with
+  `--timeout-graceful-shutdown 5` (open progress streams do not block it), then the app's shutdown handler
+  (`JobManager.shutdown`) sends SIGTERM to a running job's worker process group (SIGKILL after `kill_grace_s`), waits for
+  it and records the job as `interrupted` ("The trainer stopped while this job was running.", resumable from its last
+  checkpoint). Before, the workers (own process groups) were simply killed with the container and the job was marked
+  interrupted at the next start. If the app does not finish within the launcher's stop timeout (`TRAINER_STOP_TIMEOUT_S`,
+  20 s) the launcher kills the app's process group; the job's workers (own sessions) are then killed when the container
+  stops (tini exits), and the job is marked interrupted at the next start as before. Compose `stop_grace_period: 40s`.
 
 ## Update server (`update-server/`, company only, API only)
 - FastAPI + uvicorn, port 8900, python:3.11-slim, no torch/onnxruntime. Own volume `update-data` (`UPDATE_DATA`, default `/data`):
@@ -160,10 +183,13 @@ TODO(privacy): consent notice before Send (not implemented; owner decision).
 | GET `/api/updates/clients` | publisher | `{clients:[{customer, last_seen, detector_version, installed:[{key, release, model_id, version}], ip, checks, configured}]}` |
 | POST `/api/updates/check` | client | JSON `{detector_version, installed:[{key, release, model_id?, version?}]}` (POST: the list can be long). Records the check-in. Also `detector_base`, `software_running`. Reply `{customer, server_time, check_interval_s, models:[offer], releases:[{key, installed_release, latest, releases:[...]}], software:{current, base, available:[{version, requires_base, notes, published, package_sha256, package_bytes}]}}` (all detector versions visible to the customer; the detector decides what its base can run) |
 | GET `/api/updates/releases/{key}/{release}/package` | client | the zip of any release visible to this customer (latest or older); 404 otherwise. Header `X-Package-Sha256`. |
-| POST `/api/updates/software` | publisher | detector software package: raw zip body (`Content-Type: application/zip`, Content-Length, <= `UPDATE_MAX_SOFTWARE_MB` 50), query `notes`, `customers` (comma list; empty = all). Structural check (same rules as the detector, below); signature verified only if `UPDATE_SOFTWARE_PUBKEY` is set. Stored at `software/<version>/{package.zip, release.json}`. 201 release + `warnings`; 409 version already published; 422 invalid. |
-| GET `/api/updates/software` | publisher | `{versions:[release.json newest first], customers, signature_check}` |
-| DELETE `/api/updates/software/{version}` | publisher | unpublish (installed copies on detectors stay) |
-| GET `/api/updates/software/{version}/package` | client | the zip of a version visible to this customer (any, older too); 404 otherwise. Header `X-Package-Sha256`. |
+| POST `/api/updates/software` | publisher | software package of the detector **or the trainer** (kind from its manifest): raw zip body (`Content-Type: application/zip`, Content-Length, <= `UPDATE_MAX_SOFTWARE_MB` 50), query `notes`, `customers` (comma list; empty = all; detector only, 422 for a trainer package). Structural check (same rules as launcher/swpkg.py, below); signature verified only if `UPDATE_SOFTWARE_PUBKEY` is set. Stored at `software/<kind>/<version>/{package.zip, release.json}` (release.json has `kind`). 201 release + `warnings`; 409 version already published (per kind: detector V2 and trainer V2 coexist); 422 invalid. |
+| GET `/api/updates/software` | publisher | detector versions: `{versions:[release.json newest first], customers, signature_check}` |
+| DELETE `/api/updates/software/{version}` | publisher | unpublish a detector version (installed copies on detectors stay) |
+| GET `/api/updates/software/{version}/package` | client | the zip of a detector version visible to this customer (any, older too); 404 otherwise. Header `X-Package-Sha256`. |
+| GET `/api/updates/trainer-software` | publisher | trainer versions `{versions:[release.json newest first], signature_check}` (the trainer's System updates tab) |
+| DELETE `/api/updates/trainer-software/{version}` | publisher | unpublish a trainer version |
+| GET `/api/updates/trainer-software/{version}/package` | publisher | the trainer package (header `X-Package-Sha256`). Client keys get **401** on every trainer route: customers never see or download trainer code, and the check reply's `software` lists detector versions only. |
 | POST `/api/updates/submissions` | client | taught object from a detector: raw zip body, `Content-Type: application/zip`, Content-Length required, <= `UPDATE_MAX_SUBMISSION_MB` (500). Validated (format below), stored atomically at `submissions/<customer>/<id>/{submission.zip, meta.json}`. 201 `{submission_id, sha256, bytes, received, customer}`. 409 duplicate id (same customer: with the stored `sha256`, so a detector can confirm a lost reply; another customer: without). 411/413/415/422 (`invalid submission: ...`). |
 | GET `/api/updates/submissions` | publisher | `{submissions:[meta...]}` (customer, submission_id, object, counts, sha256, bytes, received, detector_version, fetched, downloads) |
 | GET `/api/updates/submissions/{customer}/{id}/package` | publisher | the zip, header `X-Submission-Sha256`; records `fetched` / `downloads` |
@@ -203,7 +229,8 @@ TODO(privacy): consent notice before Send (not implemented; owner decision).
 - **TODO(signing)**: sign packages at publish time and verify the signature on the detector against a pinned public key
   before extracting (`detector/app/install_model.validate_package`, `update-server/app/package.py`). Until then integrity =
   TLS (later) + the sha256 the server announces.
-- Detector software packages are signed (ed25519, company key held by a person, see "Detector software updates").
+- Detector and trainer software packages are signed (ed25519, one company key pair held by a person, see "Software
+  updates"). Trainer packages are only reachable with the publisher key.
 - Later (not designed yet): per-customer licensing/protection, collecting hard cases from customers.
 
 
@@ -253,27 +280,53 @@ frame), `val` is optional. The submission id is a lowercase uuid chosen by the d
 client key, never from the zip. All three modules validate the same rules (detector builds, update server checks on
 upload, trainer checks again before import).
 
-## Detector software updates (launcher + signed code packages)
-Owner decisions: a version is a small **code package** (the detector's `app/` and `web/` only; no libraries, no models), all
-versions live on the update server, **no helper container and no Docker socket**: the detector downloads into its own volume
-and its in-container supervisor (the **launcher**) restarts the detector process on it, with automatic fallback.
+## Software updates (detector + trainer: launcher + signed code packages)
+Owner decisions: a version is a small **code package** (a module's `app/` and `web/` only; no libraries, no models), all
+versions live on the update server, **no helper container and no Docker socket**: the module downloads into its own volume
+and its in-container supervisor (the **launcher**) restarts the module's process on it, with automatic fallback. The
+detector and the trainer use the SAME launcher and package format; everything below is written for the detector and holds
+for the trainer with these differences (`launcher/modules.py`):
+
+| | detector | trainer |
+|---|---|---|
+| manifest `kind` / version constant | `detector` / `DETECTOR_VERSION` in `app/__init__.py` | `trainer` / `TRAINER_VERSION` |
+| required files | `app/__init__.py`, `app/server.py` | `app/__init__.py`, `app/main.py` |
+| child | `uvicorn app.server:app` on 8765 (+ `--ws-max-size 8388608 --no-access-log --no-server-header`) | `uvicorn app.main:app` on 8800 (+ `--log-level warning --timeout-graceful-shutdown 5`) |
+| health | `/api/detect/health` | `/api/train/health` |
+| env prefix (`<P>_SOFTWARE_PUBKEY`, `<P>_BASE`, `<P>_SWITCH_TIMEOUT_S`, ...) | `DETECTOR` | `TRAINER` |
+| data volume / stop timeout | `DETECTOR_DATA` (/data) / 8 s | `DATA_DIR` (/data) / 20 s |
+| base id | `py..-ort..-ul..-<hash of Dockerfile, requirements.txt, requirements-teach.txt, launcher>` | `py..-ul..-<hash of Dockerfile, launcher, kind>` |
+| versions offered by | the update check (client key), per customer | `GET /api/updates/trainer-software` (publisher key), company-internal |
+| switch blocked while | a teaching job runs | a dataset build / training / benchmark runs (never killed) |
+
+A package is accepted only by its own kind (`swpkg.validate_manifest`: a trainer package never installs or runs on a
+detector and vice versa, also when it is validly signed).
 
 ```
 container (read-only rootfs, uid 10001, init: true)
-  python -m launcher                     /app/launcher (image; never updated; writes /data/software/state.json)
+  python -m launcher [--module trainer]  /app/launcher (image; never updated; writes /data/software/state.json)
     `- child: uvicorn app.server:app      --app-dir /app (built-in) or /data/software/versions/<V<n>> ; 0.0.0.0:8765
          app/software.py  -- request.json -->  launcher   (switch request; the launcher stops/starts the child)
 ```
-- Package (schema_version 1), built by `tools/build_detector_package.py`: zip with exactly `manifest.json`, `signature` and
+- One shared package: `launcher/` at the repository root. Both Dockerfiles take it from the named build context
+  `launcher` (`COPY --from=launcher *.py /app/launcher/`; compose `build.additional_contexts: {launcher: ./launcher}`,
+  Docker Compose >= 2.17 with BuildKit; by hand `docker build --build-context launcher=./launcher ...`). Without that
+  context the build fails (BuildKit would look for an image called `launcher`). Module selection: `python -m launcher
+  --module detector|trainer` or env `LAUNCHER_MODULE` (default detector). Overrides: `<P>_PORT`, `<P>_HOST`,
+  `<P>_BUILTIN_DIR`, `<P>_STOP_TIMEOUT_S`, `<P>_SWITCH_GRACE_S`, `LAUNCHER_APP`, `LAUNCHER_UVICORN_ARGS`, `LAUNCHER_HEALTH_PATH`.
+  Tests: in a checkout `<module>/tests/conftest.py` appends the repo root to `sys.path` (the image has `/app/launcher`).
+- Package (schema_version 1), built by `tools/build_package.py --module detector|trainer` (`tools/build_detector_package.py`
+  = `--module detector`): zip with exactly `manifest.json`, `signature` and
   files under `app/` and `web/` (path regex `^(app|web)(/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}){1,8}$`; no directory entries,
   symlinks, absolute paths, `..`, duplicates, encryption; <= 5000 files, <= 50 MB uncompressed).
-  `manifest.json` = `{schema_version:1, kind:"detector", version:"V<n>", requires_base, created, notes, files:{"app/server.py":"<sha256>", ...}}`
+  `manifest.json` = `{schema_version:1, kind:"detector"|"trainer", version:"V<n>", requires_base, created, notes, files:{"app/server.py":"<sha256>", ...}}`
   (every file, exact). `signature` = base64 ed25519 signature over the exact bytes of manifest.json.
-  Verification (`detector/launcher/swpkg.py`): signature with `DETECTOR_SOFTWARE_PUBKEY` first (nothing in the manifest is
-  trusted before), manifest schema, file set == manifest set, every SHA-256, `app/server.py` + `app/__init__.py` present
-  and its `DETECTOR_VERSION` (parsed, never executed) == manifest version, `requires_base` == the image's base.
+  Verification (`launcher/swpkg.py`): signature with `DETECTOR_SOFTWARE_PUBKEY` first (nothing in the manifest is
+  trusted before), manifest schema incl. `kind` == this module, file set == manifest set, every SHA-256, `app/server.py` +
+  `app/__init__.py` present and its `DETECTOR_VERSION` (parsed, never executed) == manifest version, `requires_base` ==
+  the image's base.
 - Base id `DETECTOR_BASE` (`launcher/base.py`): `py<python>-ort<onnxruntime>-ul<ultralytics>-<sha256[:10] over Dockerfile,
-  requirements.txt, requirements-teach.txt, launcher/*.py, LAUNCHER_API>`, line endings normalised. Computed at image build
+  requirements.txt, requirements-teach.txt, launcher/*.py, LAUNCHER_API (2)>`, line endings normalised. Computed at image build
   (`/app/launcher/BASE`) and by the package builder from the same files, so it never has to be bumped by hand: any change to
   those files = new base = "needs a new detector installation" for packages built afterwards. (`torch` is unpinned in
   requirements-teach.txt, so two builds of one base can differ in torch; pin it if that matters.)
@@ -293,18 +346,24 @@ container (read-only rootfs, uid 10001, init: true)
   counts as failed; a new image (built-in version changed) starts on its built-in version. Without a public key the launcher
   only runs the built-in version.
 - The child gets `--app-dir <version root>`, cwd = version root (teaching subprocesses `python -m app.teach.*` therefore run
-  the same version), `DETECTOR_WEB=<root>/web`, `PYTHONPATH=/app` (for `import launcher`), `PYTHONDONTWRITEBYTECODE=1` (no
+  the same version; the trainer's job workers `python -m app.worker` likewise), `DETECTOR_WEB=<root>/web`, `PYTHONPATH=/app`
+  (the directory holding the launcher package, for `import launcher`), `PYTHONDONTWRITEBYTECODE=1` (no
   `.pyc` next to verified code; a `__pycache__` would fail re-verification). Everything written goes to `/data` or `/tmp`.
 - **Data compatibility**: versions share `/data`. A version must keep the data readable for older versions (additive
   changes only) so that "go back" is always safe; otherwise it is not a code-only release.
-- Company tooling: `tools/gen_signing_key.py` (once; private key file 0600, prints the public key), `tools/build_detector_package.py`,
-  `tools/publish_detector.py`. The private key stays with a person; the update server never sees it (it optionally verifies
+- Company tooling: `tools/gen_signing_key.py` (once; private key file 0600, prints the public key; one key pair for both
+  modules), `tools/build_package.py --module detector|trainer` (+ the wrapper `build_detector_package.py`),
+  `tools/publish_package.py` (module from the zip's manifest; `--module ... --list / --unpublish`; + the wrapper
+  `publish_detector.py`). The private key stays with a person; the update server never sees it (it optionally verifies
   with the public key, `UPDATE_SOFTWARE_PUBKEY`).
-- **Version names** (owner decision): a detector software version is named after the git branch it is released from:
+- Update server storage: `software/<kind>/<V<n>>/`. The detector-only layout of before (`software/<V<n>>/`) is moved to
+  `software/detector/` at startup (`SoftwareStore.migrate`; the test VM had nothing published).
+- **Version names** (owner decision): a software version (detector and trainer alike) is named after the git branch it is
+  released from; a release of branch `V<n>` = detector `V<n>` + trainer `V<n>`, built and published separately:
   `V` + 1..9999 without leading zeros, uppercase `V` (`^V([1-9][0-9]{0,3})$`): `V1`, `V2`, ... `V10`; ordered by the number
   (`V10` > `V9`). No other format is a version anywhere (swpkg, the app, the System updates UI, the update server); the
-  next release is branch `V<n+1>` with `DETECTOR_VERSION = "V<n+1>"`. `build_detector_package.py` refuses to build on a
-  `V<n>` branch whose name differs from `DETECTOR_VERSION` (`--allow-branch-mismatch` overrides) and only warns on other
+  next release is branch `V<n+1>` with `DETECTOR_VERSION = TRAINER_VERSION = "V<n+1>"`. `build_package.py` refuses to build on a
+  `V<n>` branch whose name differs from the module's version constant (`--allow-branch-mismatch` overrides) and only warns on other
   branches / without git. Names in other formats (e.g. legacy `1.2.1` directories or state entries from before the
   rename) are ignored: never listed, offered, run or pruned; a `current`/`previous`/`pending` with such a name falls back
   to the built-in version / null. Model releases (key + release number) and the update server's own version are unchanged.
@@ -321,7 +380,8 @@ container (read-only rootfs, uid 10001, init: true)
 `compose.yaml`: `detector` (always) and the `company` profile (`trainer`, `update-server`). Volumes `detector-data`,
 `trainer-data`, `update-data` (never shared). Every service: read-only rootfs, tmpfs, `cap_drop: ALL`, no-new-privileges,
 non-root, memory limits (detector 4g because of SAM2 teaching, trainer 4g, update server 256m), healthcheck, published on 127.0.0.1 only (`DETECT_PORT`, `TRAIN_PORT`,
-`UPDATE_PORT`). The trainer gets `UPDATE_SERVER_URL=http://update-server:8900` + `UPDATE_PUBLISH_KEY`; the detector gets
+`UPDATE_PORT`). Detector and trainer: `init: true` (tini), entry point the shared launcher, build context `launcher` (see
+"Software updates"); trainer `stop_grace_period: 40s`, detector 15s. The trainer gets `UPDATE_SERVER_URL=http://update-server:8900` + `UPDATE_PUBLISH_KEY`; the detector gets
 `UPDATE_SERVER_URL` / `UPDATE_CLIENT_KEY` from `.env` (empty = updates off). `up.ps1 -Company` / `up.sh company` generate
 `UPDATE_PUBLISH_KEY`, `UPDATE_CLIENT_KEY` and `UPDATE_CLIENT_KEYS=company-test:<that key>` once (kept afterwards) and point the
 test detector at `http://update-server:8900`. Detector and trainer run fine when the update server is down or absent.

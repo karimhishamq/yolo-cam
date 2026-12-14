@@ -1,21 +1,26 @@
-"""Detector software packages (schema_version 1): format, ed25519 verification, staging, and the /data/software layout.
+"""Software packages of the detector and the trainer (schema_version 1): format, ed25519 verification, staging, and the
+/data/software layout.
 
-Shared by the launcher (re-verifies installed code before every start) and the detector app (verifies a download before
-installing it), and by the company's tools/build_detector_package.py (builds + signs). It lives in the launcher package
-because the launcher is part of the image and never updated: every detector version running on an image uses the image's
-verification code, so a package can never weaken the check that admits it.
+Shared by the launcher (re-verifies installed code before every start) and the apps (verify a download before installing
+it), and by the company's tools/build_package.py (builds + signs). It lives in the launcher package because the launcher
+is part of the image and never updated: every version running on an image uses the image's verification code, so a
+package can never weaken the check that admits it.
+
+Every function that depends on the module takes `module` (a launcher.modules.Module or "detector" / "trainer"; default
+detector). A package is accepted only by its own kind: a trainer package never installs on a detector and vice versa.
 
 Package = zip with exactly:
-  manifest.json   {"schema_version":1, "kind":"detector", "version":"V<n>", "requires_base":"<DETECTOR_BASE>",
+  manifest.json   {"schema_version":1, "kind":"detector"|"trainer", "version":"V<n>", "requires_base":"<base id>",
                    "created":"...Z", "notes":"...", "files":{"app/server.py":"<sha256>", ...}}   (every file, exact)
   signature       base64 ed25519 signature over the exact bytes of manifest.json (company private key)
-  app/...         the detector's Python package (must contain server.py + __init__.py with DETECTOR_VERSION == version)
-  web/...         the Detect UI
+  app/...         the module's Python package; detector: server.py + __init__.py with DETECTOR_VERSION == version;
+                  trainer: main.py + __init__.py with TRAINER_VERSION == version
+  web/...         the module's UI
 Nothing else (no directories entries, no other top-level names, no symlinks, no absolute paths / '..', no duplicates, no
 encryption); <= MAX_FILES files and MAX_TOTAL bytes uncompressed. Verification order: signature (before the manifest is
 even parsed) -> manifest -> file set == manifest set -> every SHA-256 -> version in app/__init__.py -> requires_base.
 
-Data layout (detector volume):
+Data layout (the module's own volume: detector /data, trainer /data):
   /data/software/state.json              written ONLY by the launcher: {current, previous, pending, last_failure, failures, history}
   /data/software/request.json            written by the app ("switch to <target>"), consumed (deleted) by the launcher
   /data/software/versions/<V<n>>/        {app/, web/, manifest.json, signature} - verified again before every start
@@ -35,25 +40,28 @@ import uuid
 import zipfile
 from pathlib import Path
 
+from .modules import DETECTOR, get as get_module
+
 SCHEMA_VERSION = 1
-KIND = "detector"
+KIND = DETECTOR.kind                 # default module (kept for callers written before the trainer had packages)
+KINDS = ("detector", "trainer")
 BUILTIN = "builtin"
 MAX_TOTAL = 50 << 20
 MAX_FILES = 5000
 MAX_MANIFEST = 1 << 20
 MAX_SIGNATURE = 1024
 PATH_RE = re.compile(r"^(app|web)(/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}){1,8}$")
-# Detector software versions are named like the git branch they are built from: "V" + 1..9999 (V1, V2, ... V10), no
-# leading zeros, uppercase V only. Ordered by the number. Nothing else is a version (no semver).
+# Software versions (detector and trainer alike) are named like the git branch they are built from: "V" + 1..9999 (V1,
+# V2, ... V10), no leading zeros, uppercase V only. Ordered by the number. Nothing else is a version (no semver).
 VERSION_RE = re.compile(r"^V([1-9][0-9]{0,3})\Z")       # \Z: no trailing newline; [0-9]: ASCII digits only
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
-INIT_VERSION_RE = re.compile(r"""^DETECTOR_VERSION\s*=\s*["']([^"'\r\n]+)["']\s*$""", re.M)
+INIT_VERSION_RE = DETECTOR.init_version_re          # detector's; per module: get_module(m).init_version_re
 TOP = {"app", "web", "manifest.json", "signature"}
-REQUIRED = ("app/__init__.py", "app/server.py")
+REQUIRED = DETECTOR.required
 
 
 class SoftwareError(Exception):
-    """Invalid / unverifiable package or installed version. code: format|signature|hash|version|base|key."""
+    """Invalid / unverifiable package or installed version. code: format|signature|hash|version|base|key|kind."""
 
     def __init__(self, msg, code="format"):
         super().__init__(msg)
@@ -72,22 +80,22 @@ def version_key(v):
     return parse_version(v) or (-1,)
 
 
-def init_version(text):
-    """DETECTOR_VERSION from the text of app/__init__.py (parsed, never executed)."""
-    m = INIT_VERSION_RE.search(text or "")
+def init_version(text, module=DETECTOR):
+    """DETECTOR_VERSION / TRAINER_VERSION from the text of app/__init__.py (parsed, never executed)."""
+    m = get_module(module).init_version_re.search(text or "")
     return m.group(1) if m else None
 
 
-def builtin_version(builtin_dir):
+def builtin_version(builtin_dir, module=DETECTOR):
     try:
-        return init_version((Path(builtin_dir) / "app" / "__init__.py").read_text(encoding="utf-8"))
+        return init_version((Path(builtin_dir) / "app" / "__init__.py").read_text(encoding="utf-8"), module)
     except OSError:
         return None
 
 
 # ---------------- keys / signatures ----------------
 def load_public_key(b64):
-    """DETECTOR_SOFTWARE_PUBKEY: base64 of the raw 32-byte ed25519 public key."""
+    """<PREFIX>_SOFTWARE_PUBKEY (DETECTOR_ / TRAINER_): base64 of the raw 32-byte ed25519 public key."""
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     try:
         raw = base64.b64decode((b64 or "").strip(), validate=True)
@@ -107,7 +115,7 @@ def sign(private_key, data: bytes) -> str:
     return base64.b64encode(private_key.sign(data)).decode()
 
 
-def verify_signature(pub, manifest_bytes: bytes, sig_bytes: bytes) -> None:
+def verify_signature(pub, manifest_bytes: bytes, sig_bytes: bytes, module=DETECTOR) -> None:
     from cryptography.exceptions import InvalidSignature
     try:
         sig = base64.b64decode(sig_bytes.strip(), validate=True)
@@ -116,8 +124,8 @@ def verify_signature(pub, manifest_bytes: bytes, sig_bytes: bytes) -> None:
     try:
         pub.verify(sig, manifest_bytes)
     except (InvalidSignature, ValueError):
-        raise SoftwareError("signature is not valid for this detector's public key (not signed by the company, or tampered)",
-                            "signature") from None
+        raise SoftwareError(f"signature is not valid for this {get_module(module).kind}'s public key (not signed by the company, "
+                            "or tampered)", "signature") from None
 
 
 # ---------------- manifest ----------------
@@ -125,13 +133,16 @@ def manifest_bytes(m: dict) -> bytes:
     return json.dumps(m, indent=1, sort_keys=True, ensure_ascii=False).encode("utf-8")
 
 
-def validate_manifest(m) -> dict:
+def validate_manifest(m, module=DETECTOR) -> dict:
+    mod = get_module(module)
     if not isinstance(m, dict):
         raise SoftwareError("manifest.json must contain a JSON object")
     if m.get("schema_version") != SCHEMA_VERSION:
         raise SoftwareError(f"manifest: unsupported schema_version {m.get('schema_version')!r} (expected {SCHEMA_VERSION})")
-    if m.get("kind") != KIND:
-        raise SoftwareError("manifest: 'kind' must be 'detector'")
+    if m.get("kind") != mod.kind:
+        if m.get("kind") in KINDS:
+            raise SoftwareError(f"this is a {m['kind']} package, not a {mod.kind} package", "kind")
+        raise SoftwareError(f"manifest: 'kind' must be '{mod.kind}'")
     if parse_version(m.get("version")) is None:
         raise SoftwareError("manifest: 'version' must be V<n> (V1, V2, ... V9999)", "version")
     rb = m.get("requires_base")
@@ -147,22 +158,24 @@ def validate_manifest(m) -> dict:
             raise SoftwareError(f"manifest: bad file path {p!r}")
         if not isinstance(h, str) or not SHA_RE.match(h):
             raise SoftwareError(f"manifest: bad sha256 for {p!r}")
-    for r in REQUIRED:
+    for r in mod.required:
         if r not in files:
             raise SoftwareError(f"package has no {r}")
     return m
 
 
-def _check_init(m, init_text):
-    v = init_version(init_text)
+def _check_init(m, init_text, module=DETECTOR):
+    mod = get_module(module)
+    v = init_version(init_text, mod)
     if v != m["version"]:
-        raise SoftwareError(f"app/__init__.py says DETECTOR_VERSION {v!r}, the manifest says {m['version']!r}", "version")
+        raise SoftwareError(f"app/__init__.py says {mod.version_const} {v!r}, the manifest says {m['version']!r}", "version")
 
 
-def _check_base(m, base):
+def _check_base(m, base, module=DETECTOR):
     if base is not None and m["requires_base"] != base:
-        raise SoftwareError(f"version {m['version']} needs a new detector installation (built for base {m['requires_base']!r}, "
-                            f"this detector is {base!r})", "base")
+        kind = get_module(module).kind
+        raise SoftwareError(f"version {m['version']} needs a new {kind} installation (built for base {m['requires_base']!r}, "
+                            f"this {kind} is {base!r})", "base")
 
 
 # ---------------- zip ----------------
@@ -215,7 +228,7 @@ def _hash_member(zf, name, budget, sink=None):
     return h.hexdigest(), n
 
 
-def inspect_zip(path, pub, base=None, extract_to=None) -> dict:
+def inspect_zip(path, pub, base=None, extract_to=None, module=DETECTOR) -> dict:
     """Verify the package at `path` (signature, manifest, files, version, base). With extract_to, the files are written
     there while being hashed (the directory must exist and be empty). Returns the manifest."""
     try:
@@ -227,9 +240,9 @@ def inspect_zip(path, pub, base=None, extract_to=None) -> dict:
             names = _member_names(zf)
             mb = _read_capped(zf, "manifest.json", MAX_MANIFEST)
             sig = _read_capped(zf, "signature", MAX_SIGNATURE)
-            verify_signature(pub, mb, sig)                       # nothing of the manifest is trusted before this
+            verify_signature(pub, mb, sig, module)               # nothing of the manifest is trusted before this
             try:
-                m = validate_manifest(json.loads(mb.decode("utf-8")))
+                m = validate_manifest(json.loads(mb.decode("utf-8")), module)
             except (ValueError, UnicodeDecodeError) as e:
                 raise SoftwareError(f"manifest.json is not valid JSON: {e}") from None
             files = set(names) - {"manifest.json", "signature"}
@@ -251,18 +264,18 @@ def inspect_zip(path, pub, base=None, extract_to=None) -> dict:
                 budget -= size
                 if digest != m["files"][n]:
                     raise SoftwareError(f"sha256 of {n} does not match the manifest (corrupt or tampered)", "hash")
-            _check_init(m, zf.read("app/__init__.py").decode("utf-8", "replace"))
+            _check_init(m, zf.read("app/__init__.py").decode("utf-8", "replace"), module)
             if extract_to is not None:
                 (Path(extract_to) / "manifest.json").write_bytes(mb)
                 (Path(extract_to) / "signature").write_bytes(sig)
     except (zipfile.BadZipFile, EOFError, OSError, RuntimeError) as e:
         raise SoftwareError(f"corrupt zip: {e}") from None
-    _check_base(m, base)
+    _check_base(m, base, module)
     return m
 
 
 # ---------------- installed versions ----------------
-def verify_dir(vdir, pub, base=None, expect_version=None) -> dict:
+def verify_dir(vdir, pub, base=None, expect_version=None, module=DETECTOR) -> dict:
     """Re-verify an installed version directory: signature, exact file set (no extras, no symlinks, no __pycache__),
     every SHA-256, version == directory name (or expect_version for a staging dir), base. Returns the manifest; raises
     SoftwareError."""
@@ -281,9 +294,9 @@ def verify_dir(vdir, pub, base=None, expect_version=None) -> dict:
         raise SoftwareError(f"cannot read manifest/signature: {e}") from None
     if len(mb) > MAX_MANIFEST or len(sig) > MAX_SIGNATURE:
         raise SoftwareError("manifest or signature too large")
-    verify_signature(pub, mb, sig)
+    verify_signature(pub, mb, sig, module)
     try:
-        m = validate_manifest(json.loads(mb.decode("utf-8")))
+        m = validate_manifest(json.loads(mb.decode("utf-8")), module)
     except (ValueError, UnicodeDecodeError) as e:
         raise SoftwareError(f"manifest.json is not valid JSON: {e}") from None
     if m["version"] != expect:
@@ -314,8 +327,8 @@ def verify_dir(vdir, pub, base=None, expect_version=None) -> dict:
                 h.update(b)
         if h.hexdigest() != m["files"][rel]:
             raise SoftwareError(f"{rel} was modified after installation", "hash")
-    _check_init(m, (vdir / "app" / "__init__.py").read_text(encoding="utf-8", errors="replace"))
-    _check_base(m, base)
+    _check_init(m, (vdir / "app" / "__init__.py").read_text(encoding="utf-8", errors="replace"), module)
+    _check_base(m, base, module)
     return m
 
 
@@ -381,7 +394,8 @@ def normalize_state(raw) -> dict:
 
 
 class Layout:
-    def __init__(self, data):
+    def __init__(self, data, module=DETECTOR):
+        self.module = get_module(module)
         self.root = Path(data) / "software"
         self.versions = self.root / "versions"
         self.downloads = self.root / "downloads"
@@ -443,8 +457,8 @@ class Layout:
         stage = self.versions / f".tmp-{uuid.uuid4().hex[:12]}"
         stage.mkdir()
         try:
-            m = inspect_zip(zip_path, pub, base, extract_to=stage)
-            verify_dir(stage, pub, base, expect_version=m["version"])
+            m = inspect_zip(zip_path, pub, base, extract_to=stage, module=self.module)
+            verify_dir(stage, pub, base, expect_version=m["version"], module=self.module)
             dest = self.versions / m["version"]
             if dest.exists():
                 trash = self.versions / f".del-{m['version']}-{uuid.uuid4().hex[:8]}"

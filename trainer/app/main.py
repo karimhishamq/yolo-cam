@@ -1,4 +1,14 @@
-"""Light FastAPI process (never imports torch/ultralytics). Heavy work runs in app.worker subprocesses."""
+"""Light FastAPI process (never imports torch/ultralytics). Heavy work runs in app.worker subprocesses.
+
+Trainer software updates ("System updates" tab; app/software.py + the launcher, same mechanism as the detector's):
+  GET  /api/train/system            {version, builtin_version, base, running, installed, available, update_available,
+                                     last_failure, switching, job_running, blocked, server, last_check, check_error, ...}
+  POST /api/train/system/check      list the trainer versions on the update server now (publisher key)
+  POST /api/train/system/apply      {"version": "V<n>"|"builtin"} -> 202 {switching_to, request, system}; download (if not
+                                     installed) + verify + stage, then a switch request to the launcher. 409 while a job
+                                     runs / a switch is in progress / already running / other base / updates off; 404 not
+                                     offered; 422 bad version, checksum or signature; 502 server problem; 503 no server
+"""
 import asyncio
 import json
 import re
@@ -11,11 +21,12 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response, Streamin
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import dataset, export, pipeline_api, publish, registry, resources, submissions
+from . import TRAINER_VERSION, dataset, export, pipeline_api, publish, registry, resources, submissions
 from .store import Store
 from .config import Config
 from .estimate import estimate as do_estimate, load_benchmark
 from .jobs import ACTIVE, JobManager, Busy, BadState, NotFound as JobNotFound
+from .software import SoftwareUpdateError, TrainerSoftware
 from .util import read_json, same_origin, slug
 
 BASES = ("yolo26n-seg.pt", "yolo26s-seg.pt")
@@ -55,10 +66,16 @@ def create_app(cfg: Config | None = None, worker_cmd=None, web_dir: Path | None 
     jm = JobManager(cfg, worker_cmd=worker_cmd)
     store = Store(cfg)
     importer = submissions.Importer(cfg, transport=update_transport)    # customer objects from the update server
+    software = TrainerSoftware(cfg, jm, transport=update_transport)    # trainer versions ("System updates")
+    jm.start_guard = software.switch_in_progress                        # no new job while a version switch is prepared / running
     app = FastAPI(title="yolo-cam trainer", docs_url="/api/train/docs", openapi_url="/api/train/openapi.json")
     app.state.jm, app.state.cfg, app.state.store, app.state.importer = jm, cfg, store, importer
+    app.state.software = software
     app.add_event_handler("startup", importer.start)       # polls only when publishing is configured and SUBMISSIONS_POLL_S > 0
+    app.add_event_handler("startup", software.start)       # every TRAINER_SOFTWARE_CHECK_S, only with software updates on
     app.add_event_handler("shutdown", importer.stop)
+    app.add_event_handler("shutdown", software.stop)
+    app.add_event_handler("shutdown", jm.shutdown)         # stop a running job's workers, record it as interrupted
 
     @app.middleware("http")
     async def refuse_cross_site(request, call_next):
@@ -79,7 +96,7 @@ def create_app(cfg: Config | None = None, worker_cmd=None, web_dir: Path | None 
 
     @app.get("/api/train/health")
     def health():
-        return {"ok": True, "time": time.time()}
+        return {"ok": True, "time": time.time(), "version": TRAINER_VERSION, "running": software.running}
 
     @app.get("/api/train/status")
     def status():
@@ -284,6 +301,33 @@ def create_app(cfg: Config | None = None, worker_cmd=None, web_dir: Path | None 
         except submissions.ImportFailed as e:
             return err(e.status, e.msg)
         return {**r, "status": importer.status()}
+
+    # ---- trainer software updates ("System updates" tab; the launcher does the actual switch) ----
+    @app.get("/api/train/system")
+    def system():
+        return JSONResponse(software.view(), headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/train/system/check")
+    def system_check():
+        try:
+            software.check()
+        except SoftwareUpdateError as e:
+            return err(e.status, e.msg)
+        return JSONResponse(software.view(), headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/train/system/apply")
+    async def system_apply(request: Request):
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return err(422, "body must be a JSON object {\"version\": ...}")
+        try:
+            out = await asyncio.get_running_loop().run_in_executor(None, software.apply, body.get("version"))
+        except SoftwareUpdateError as e:
+            return err(e.status, e.msg)
+        return JSONResponse({**out, "system": software.view()}, status_code=202)
 
     # ---- Train UI ----
     @app.get("/", include_in_schema=False)

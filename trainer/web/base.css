@@ -1,4 +1,4 @@
-/* Page basics for the Train UI (a small copy of the detector's style.css on purpose: the modules share no files) */
+/* Page basics for the Train UI (a small copy of the detector's style.css on purpose: each module ships its own web/ files) */
 *{box-sizing:border-box}body{margin:0;background:#f2f4f7;color:#1b1f24;font:14px system-ui,sans-serif;display:flex;flex-direction:column;height:100vh}
 header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:8px 12px;background:#fff;border-bottom:1px solid #d5d9df}
 button,select{background:#fff;color:#1b1f24;border:1px solid #b9c0ca;border-radius:4px;padding:5px 10px;cursor:pointer}
@@ -6,4 +6,26 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 [hidden]{display:none!important}
 .brand{font-size:15px;color:#2f7df6}
 .jobbadge{background:#fff4d6;border-color:#e0b84a;color:#6a4b00;font-weight:600;border-radius:14px;margin-left:auto}
+/* section tabs "Train" / "System updates" (same look as the detector's tabs, detector/web/teach.css + style.css) */
+.tabs{display:flex;gap:4px;padding:6px 12px 0;background:#fff;border-bottom:1px solid #d5d9df}
+.tabs button{border:1px solid #d5d9df;border-bottom:none;border-radius:6px 6px 0 0;padding:6px 14px;font-weight:600;color:#5b6572;margin-bottom:-1px}
+.tabs button[aria-selected="true"]{background:#f2f4f7;color:#1b4fb0;border-color:#b9c0ca}
+.tabs button.dot::after{content:"";display:inline-block;width:7px;height:7px;margin-left:6px;border-radius:50%;background:#2f7df6;vertical-align:2px}
+.tabs .jobbadge{align-self:center;margin-bottom:5px;border:1px solid #e0b84a;border-radius:14px;padding:4px 12px;color:#6a4b00}
+.toast.err{background:#8a1c0f}
+button:disabled{opacity:.5;cursor:not-allowed}
+/* System updates tab (system.js; ported from the detector's style.css) */
+#viewSystem{flex:1;overflow:auto}
+.sys{max-width:760px;margin:16px auto;padding:16px 20px;background:#fff;border:1px solid #d5d9df;border-radius:8px;display:flex;flex-direction:column;gap:10px}
+.sys h2{margin:0;font-size:17px}.sys .muted{color:#5b6572}.sys .small{font-size:12px;margin:0}.sys p{margin:0}
+.sysver{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 14px}.sysver .big{font-size:34px;font-weight:700;color:#1b4fb0;font-variant-numeric:tabular-nums}
+.sysbanner{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;padding:10px 12px;background:#eaf2ff;border:1px solid #b8d0f5;border-radius:6px}
+.sysbanner .notes,.sys .notes{flex-basis:100%;white-space:pre-wrap;font-size:13px}
+.sysfail{padding:10px 12px;background:#fde4e0;color:#8a1c0f;border-radius:6px}
+.sysinfo{padding:10px 12px;background:#fff6dc;color:#6b4b00;border-radius:6px}
+.sysok{padding:8px 12px;background:#def5e7;color:#0b5a2c;border-radius:6px}
+.sysrow,.syssrv{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}.sysrow select{min-width:280px}
+.sysprog{padding:12px;background:#eaf2ff;border-radius:6px}
+.sys .uerr{color:#8a1c0f}.sys button.pri{background:#2f7df6;border-color:#2f7df6;color:#fff}
+.sys .spin{display:inline-block;width:12px;height:12px;border:2px solid #c3d3ee;border-top-color:#2f7df6;border-radius:50%;animation:sp .8s linear infinite;vertical-align:-2px;margin-right:6px}@keyframes sp{to{transform:rotate(360deg)}}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#1b1f24;color:#fff;padding:10px 18px;border-radius:8px;z-index:50;box-shadow:0 4px 18px #0004;max-width:90vw}

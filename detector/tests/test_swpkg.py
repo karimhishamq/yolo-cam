@@ -14,6 +14,7 @@ from launcher.swpkg import SoftwareError
 from sw_helpers import BASE, keypair, make_pkg, manifest, tree
 
 DET = Path(__file__).resolve().parent.parent
+LAUNCHER = Path(swpkg.__file__).resolve().parent          # /app/launcher in the image, <repo>/launcher in a checkout
 
 
 @pytest.fixture
@@ -215,7 +216,7 @@ def test_base_id_derived_and_line_ending_independent(tmp_path):
     (src / "launcher").mkdir(parents=True)
     for n in ("Dockerfile", "requirements.txt", "requirements-teach.txt"):
         (src / n).write_bytes((DET / n).read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
-    for p in (DET / "launcher").glob("*.py"):
+    for p in LAUNCHER.glob("*.py"):
         (src / "launcher" / p.name).write_bytes(p.read_bytes().replace(b"\r\n", b"\n"))
     assert compute_base(src) == b
     (src / "requirements.txt").write_bytes((src / "requirements.txt").read_bytes() + b"newlib==1.0\n")
@@ -302,8 +303,9 @@ def test_build_tool_refuses_other_version_branch(tmp_path, keys):
     k, _ = keys
     repo = tmp_path / "repo"
     det = repo / "detector"
-    for name in ("app", "web", "launcher"):
+    for name in ("app", "web"):
         shutil.copytree(DET / name, det / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    shutil.copytree(LAUNCHER, repo / "launcher", ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "BASE"))   # shared, repo root
     for name in ("Dockerfile", "requirements.txt", "requirements-teach.txt"):
         shutil.copy2(DET / name, det / name)
     init = det / "app" / "__init__.py"
@@ -326,3 +328,21 @@ def test_build_tool_refuses_other_version_branch(tmp_path, keys):
     _git(repo, "checkout", "-q", "--detach")
     assert mod.git_branch(det) is None and mod.main(args) == 0
     assert mod.git_branch(tmp_path / "does-not-exist") is None                         # git cannot run there: never raises
+
+
+def test_packages_of_another_kind_are_refused(tmp_path, keys):
+    """The shared launcher accepts only its own module's packages: a (validly signed) trainer package never installs on a
+    detector, and a detector package never on a trainer."""
+    k, pub = keys
+    files = {"app/__init__.py": b'TRAINER_VERSION = "V3"\n', "app/main.py": b"app = None\n", "web/index.html": b"<html></html>"}
+    tp = make_pkg(tmp_path / "t.zip", k, "V3", files=files, man={**manifest(files, "V3"), "kind": "trainer"})
+    e = err(lambda: swpkg.inspect_zip(tp, pub, BASE), "kind")
+    assert "trainer package" in str(e)
+    err(lambda: swpkg.Layout(tmp_path / "d").install_zip(tp, pub, BASE), "kind")
+    assert swpkg.inspect_zip(tp, pub, BASE, module="trainer")["kind"] == "trainer"
+    dp = make_pkg(tmp_path / "d.zip", k, "V3")
+    err(lambda: swpkg.inspect_zip(dp, pub, BASE, module="trainer"), "kind")
+    lay = swpkg.Layout(tmp_path / "t", "trainer")
+    assert lay.install_zip(tp, pub, BASE)["version"] == "V3" and lay.installed() == ["V3"]
+    shutil.copytree(lay.versions / "V3", tmp_path / "x" / "V3")
+    err(lambda: swpkg.verify_dir(tmp_path / "x" / "V3", pub, BASE), "kind")        # detector re-verification refuses it

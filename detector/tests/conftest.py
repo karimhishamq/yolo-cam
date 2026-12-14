@@ -8,6 +8,11 @@ import zipfile
 
 os.environ.setdefault("DETECTOR_NO_AUTOAPP", "1")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+# The launcher package: /app/launcher in the image (next to app/, found through the line above); in a repository checkout
+# it is the shared package at the repository root (../../launcher), so the repo root is appended (after the module dir).
+_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+if not os.path.isdir(os.path.join(os.path.dirname(__file__), "..", "launcher")) and os.path.isfile(os.path.join(_REPO, "launcher", "swpkg.py")):
+    sys.path.append(_REPO)
 
 import cv2
 import numpy as np

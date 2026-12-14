@@ -5,7 +5,7 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_NO_CACHE_DIR=1 \
     YOLO_CONFIG_DIR=/tmp/Ultralytics WEIGHTS_DIR=/weights DATA_DIR=/data MPLCONFIGDIR=/tmp/matplotlib
 RUN apt-get update && apt-get install -y --no-install-recommends libxcb1 libgl1 libglib2.0-0 libgomp1 && rm -rf /var/lib/apt/lists/*
 RUN pip install ultralytics==8.4.226 onnx==1.23.2 onnxslim==0.1.99 opencv-python-headless==4.10.0.84 \
-    fastapi==0.115.6 "uvicorn[standard]==0.34.0" python-multipart==0.0.20 httpx==0.28.1 pyyaml \
+    fastapi==0.115.6 "uvicorn[standard]==0.34.0" python-multipart==0.0.20 httpx==0.28.1 pyyaml cryptography==44.0.0 \
     --extra-index-url https://download.pytorch.org/whl/cpu
 # YOLO base weights baked in: runtime needs no network. (No SAM weights: labelling with SAM2 happens in the detector's
 # "Teach a new object" section; the trainer only receives labelled objects through the update server.)
@@ -74,6 +74,11 @@ EOF
 WORKDIR /app
 COPY app/ /app/app/
 COPY web/ /app/web/
+# the launcher (container entry point, supervises the trainer and switches trainer software versions; cryptography above
+# verifies the signed packages); never part of a package. ONE shared package at the repo root (../launcher, also used by
+# the detector image), passed in as the named build context "launcher": compose.yaml `additional_contexts:
+# {launcher: ./launcher}`; by hand:  docker build --build-context launcher=./launcher --target test ./trainer
+COPY --from=launcher *.py /app/launcher/
 
 # --- test stage (pytest only here; tests never import torch) ---
 FROM base AS test
@@ -87,8 +92,19 @@ RUN python -m pytest -q /app/tests
 FROM base AS runtime
 RUN useradd -r -u 10001 -m -d /nonexistent-home app 2>/dev/null; mkdir -p /data && chown 10001:10001 /data
 COPY tools/ /app/tools/
+# TRAINER_BASE: id of everything a trainer software package does not carry (Python, libraries, system packages, launcher),
+# derived from this Dockerfile and launcher/*.py (see launcher/base.py). A trainer package runs only on an image with the
+# same base; tools/build_package.py --module trainer computes the same id from the working tree.
+COPY Dockerfile /tmp/basesrc/
+RUN python -m launcher.base --module trainer /tmp/basesrc /app/launcher > /app/launcher/BASE && echo "TRAINER_BASE $(cat /app/launcher/BASE)" \
+    && rm -rf /tmp/basesrc
 USER 10001
 EXPOSE 8800
 HEALTHCHECK --interval=15s --timeout=4s --start-period=20s --retries=5 \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8800/api/train/health', timeout=3)"
-CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8800", "--log-level", "warning"]
+# The launcher runs `uvicorn app.main:app --host 0.0.0.0 --port 8800 --log-level warning --timeout-graceful-shutdown 5` as
+# its child (built-in /app or an installed trainer version from /data/software/versions), forwards SIGTERM to it (the app
+# then stops a running job's workers and records the job as interrupted) and rolls back versions that do not become
+# healthy. Without it: python -m uvicorn app.main:app ... as before (everything works except switching versions).
+ENV TRAINER_PORT=8800
+CMD ["python", "-m", "launcher", "--module", "trainer"]

@@ -111,3 +111,33 @@ def test_resume_requires_checkpoint(jm, cfg, monkeypatch):
     r = jm.resume(j["id"])
     assert r["state"] in ("preparing", "training", "done")
     assert wait_state(jm, j["id"], {"done", "failed"})["state"] == "done"
+
+
+def test_start_guard_blocks_new_jobs(jm, cfg):
+    """While a trainer software switch is prepared / in progress (app/software.py sets start_guard), no job starts."""
+    jm.start_guard = lambda: "the trainer software is switching to version V2"
+    with pytest.raises(jobs.Blocked) as e:
+        jm.start("benchmark", {})
+    assert isinstance(e.value, Busy) and "switching to version V2" in str(e.value) and e.value.job_id is None
+    assert jm.list() == [] and not list(cfg.jobs.iterdir())
+    jm.start_guard = lambda: None
+    jm.shutting_down = True
+    with pytest.raises(jobs.Blocked):
+        jm.start("benchmark", {})
+
+
+@linux_only
+def test_shutdown_interrupts_running_job_and_kills_its_process_group(jm, cfg, monkeypatch):
+    """Trainer stopping (docker stop / the launcher stops the app): the job's workers are stopped, not orphaned, and the
+    job is recorded as interrupted (resumable like after a restart)."""
+    monkeypatch.setenv("FAKE_MODE", "hang")
+    j = jm.start("train", {})
+    wait_state(jm, j["id"], {"training"})
+    child = int((cfg.jobs / j["id"] / "child.pid").read_text())
+    assert alive(child)
+    jm.shutdown()
+    got = jm.get(j["id"])
+    assert got["state"] == "interrupted" and "stopped" in got["error"]
+    assert json.loads((cfg.jobs / j["id"] / "state.json").read_text())["state"] == "interrupted"
+    time.sleep(0.5)
+    assert not alive(child), "the worker's process group must be gone"
