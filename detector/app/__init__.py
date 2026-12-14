@@ -5,4 +5,4 @@
 # updates" tab, and the version of a software package built from this tree (tools/build_package.py --module detector reads it
 # from here, refuses to build on a V<n> branch with another name, and the package's manifest must say the same).
 # The next release is made on a new branch V<n+1> with DETECTOR_VERSION set to that name.
-DETECTOR_VERSION = "V2"
+DETECTOR_VERSION = "V3"
