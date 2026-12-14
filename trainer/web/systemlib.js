@@ -76,7 +76,7 @@
   function defaultChoice(view, opts) {
     var up = view && view.update_available, i;
     if (up) for (i = 0; i < opts.length; i++) if (opts[i].value === up.version && !opts[i].disabled) return up.version;
-    for (i = 0; i < opts.length; i++) if (!opts[i].disabled) return opts[i].value;
+    for (i = 0; i < opts.length; i++) if (!opts[i].disabled && !opts[i].failed) return opts[i].value;   // never preselect a version that failed here
     for (i = 0; i < opts.length; i++) if (opts[i].running) return opts[i].value;
     return opts.length ? opts[0].value : null;
   }

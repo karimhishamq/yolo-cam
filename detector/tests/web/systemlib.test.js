@@ -61,6 +61,15 @@ test('disabled updates: everything disabled with the reason, running version sti
   assert.equal(S.defaultChoice(v, o), 'builtin');
 });
 
+test('default choice never preselects a version that failed to start here', () => {
+  const v = view({ update_available: null, installed: [],
+    available: [{ version: 'V12', requires_base: B, installable: true, failed: { time: '2026-12-14T11:56:17Z', reason: 'x' } },
+                { version: 'V11', requires_base: B, installable: true }] });
+  assert.equal(S.defaultChoice(v, S.options(v)), 'V11');
+  const only = view({ update_available: null, installed: [], available: [{ version: 'V12', requires_base: B, installable: true, failed: { time: 't', reason: 'x' } }] });
+  assert.equal(S.defaultChoice(only, S.options(only)), 'builtin');   // falls back to the running version
+});
+
 test('default choice, banner, action label, confirm text', () => {
   const v = view(), o = S.options(v);
   assert.equal(S.defaultChoice(v, o), 'V11');
