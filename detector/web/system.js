@@ -85,8 +85,7 @@
       srv.append(el('span', 'small muted', 'No update server is configured: only the built-in version and versions already on this detector can be chosen.'));
     }
     box.append(srv);
-    box.append(el('p', 'small muted', 'Model updates are on the Detect page. Detector base: ' + (view.base || '-') +
-      ' (a version made for another base needs a new detector installation).'));
+    box.append(el('p', 'small muted', 'Model updates are on the Detect page.'));
   }
 
   async function checkNow() {
