@@ -7,8 +7,8 @@ signature and rejects packages not signed by the company. The DETECTOR always ve
 neither the server nor the transport).
 
 Storage (own volume):
-  software/<version>/package.zip     the package exactly as published
-  software/<version>/release.json    version, requires_base, created, notes, customers, published, package_sha256,
+  software/<V<n>>/package.zip       the package exactly as published
+  software/<V<n>>/release.json      version, requires_base, created, notes, customers, published, package_sha256,
                                      package_bytes, files, signature_verified
 Staged under software/.tmp-* and renamed into place; unpublish renames to .del-* first.
 """
@@ -31,7 +31,9 @@ MAX_FILES = 5000
 MAX_MANIFEST = 1 << 20
 MAX_SIGNATURE = 1024
 PATH_RE = re.compile(r"^(app|web)(/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}){1,8}$")
-VERSION_RE = re.compile(r"^(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})$")
+# Detector versions are named like the git branch they are built from: "V" + 1..9999 (V1, V2 ... V10), no leading zeros,
+# ordered by the number (mirrors detector/launcher/swpkg.py). Directories with other names (e.g. legacy x.y.z) are ignored.
+VERSION_RE = re.compile(r"^V([1-9][0-9]{0,3})\Z")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 INIT_VERSION_RE = re.compile(r"""^DETECTOR_VERSION\s*=\s*["']([^"'\r\n]+)["']\s*$""", re.M)
 
@@ -42,7 +44,7 @@ class SoftwarePackageError(Exception):
 
 def version_key(v):
     m = VERSION_RE.match(v or "")
-    return tuple(int(x) for x in m.groups()) if m else (-1, -1, -1)
+    return (int(m.group(1)),) if m else (-1,)
 
 
 def load_public_key(b64):
@@ -105,7 +107,7 @@ def inspect_software(path, pub=None) -> dict:
             if not isinstance(m, dict) or m.get("schema_version") != SCHEMA_VERSION or m.get("kind") != "detector":
                 raise SoftwarePackageError("manifest: expected schema_version 1 and kind 'detector'")
             if not VERSION_RE.match(str(m.get("version") or "")):
-                raise SoftwarePackageError("manifest: 'version' must be x.y.z (numbers)")
+                raise SoftwarePackageError("manifest: 'version' must be V<n> (V1, V2, ... V9999)")
             rb = m.get("requires_base")
             if not isinstance(rb, str) or not 1 <= len(rb) <= 128:
                 raise SoftwarePackageError("manifest: 'requires_base' must be a string")

@@ -28,7 +28,7 @@ KEY = Ed25519PrivateKey.generate()
 KEY_B64 = base64.b64encode(KEY.public_key().public_bytes(ser.Encoding.Raw, ser.PublicFormat.Raw)).decode()
 
 
-def swpkg(version="1.3.0", base=BASE, key=KEY, files=None, extra=None, skip=(), man=None, init_version=None):
+def swpkg(version="V3", base=BASE, key=KEY, files=None, extra=None, skip=(), man=None, init_version=None):
     files = files or {"app/__init__.py": f'DETECTOR_VERSION = "{init_version or version}"\n'.encode(), "app/server.py": b"app = None\n",
                       "web/index.html": b"<html></html>"}
     m = man or {"schema_version": 1, "kind": "detector", "version": version, "requires_base": base, "created": "2026-12-14T10:00:00Z",
@@ -59,27 +59,27 @@ def publish(c, data, headers=P, **params):
 
 
 def check(c, headers=A, **extra):
-    return c.post("/api/updates/check", json={"detector_version": "1.2.0", "installed": [], **extra}, headers=headers)
+    return c.post("/api/updates/check", json={"detector_version": "V2", "installed": [], **extra}, headers=headers)
 
 
 def test_publish_list_duplicate_and_unpublish(client, settings):
-    data = swpkg("1.3.0")
+    data = swpkg("V3")
     r = publish(client, data, notes="Bug fixes")
     assert r.status_code == 201, r.text
     rel = r.json()
-    assert rel["version"] == "1.3.0" and rel["requires_base"] == BASE and rel["notes"] == "Bug fixes" and rel["customers"] == []
+    assert rel["version"] == "V3" and rel["requires_base"] == BASE and rel["notes"] == "Bug fixes" and rel["customers"] == []
     assert rel["package_sha256"] == hashlib.sha256(data).hexdigest() and rel["package_bytes"] == len(data) and rel["files"] == 3
     assert rel["signature_verified"] is False and rel["warnings"] == []
-    assert sorted(os.listdir(settings.data / "software" / "1.3.0")) == ["package.zip", "release.json"]
-    r = publish(client, swpkg("1.3.0"))
+    assert sorted(os.listdir(settings.data / "software" / "V3")) == ["package.zip", "release.json"]
+    r = publish(client, swpkg("V3"))
     assert r.status_code == 409 and "already published" in r.json()["error"]
-    assert publish(client, swpkg("1.10.0")).json()["notes"] == "from manifest"           # default notes from the manifest
+    assert publish(client, swpkg("V10")).json()["notes"] == "from manifest"           # default notes from the manifest
     lst = client.get("/api/updates/software", headers=P).json()
-    assert [v["version"] for v in lst["versions"]] == ["1.10.0", "1.3.0"] and lst["signature_check"] is False
-    assert client.delete("/api/updates/software/1.3.0", headers=P).json() == {"deleted": {"version": "1.3.0"}}
-    assert client.delete("/api/updates/software/1.3.0", headers=P).status_code == 404
+    assert [v["version"] for v in lst["versions"]] == ["V10", "V3"] and lst["signature_check"] is False
+    assert client.delete("/api/updates/software/V3", headers=P).json() == {"deleted": {"version": "V3"}}
+    assert client.delete("/api/updates/software/V3", headers=P).status_code == 404
     assert client.delete("/api/updates/software/..", headers=P).status_code == 404
-    assert [v["version"] for v in client.get("/api/updates/software", headers=P).json()["versions"]] == ["1.10.0"]
+    assert [v["version"] for v in client.get("/api/updates/software", headers=P).json()["versions"]] == ["V10"]
     assert not [p for p in os.listdir(settings.data / "software") if p.startswith(".tmp-")]      # (.del-* removal may lag on Windows: AV)
 
 
@@ -90,8 +90,11 @@ def test_publish_list_duplicate_and_unpublish(client, settings):
     (swpkg(extra={"../evil.py": b"x"}), "unsafe"),
     (swpkg(extra={"Dockerfile": b"x"}), "unexpected"),
     (swpkg(skip=("web/index.html",)), "do not match"),
-    (swpkg(version="1.3"), "x.y.z"),
-    (swpkg(init_version="1.2.9"), "DETECTOR_VERSION"),
+    (swpkg(version="1.3.0"), "V<n>"),                    # legacy semver name: refused
+    (swpkg(version="v3"), "V<n>"),
+    (swpkg(version="V03"), "V<n>"),
+    (swpkg(version="V10000"), "V<n>"),
+    (swpkg(init_version="V29"), "DETECTOR_VERSION"),
     (swpkg(man={"schema_version": 2}), "schema_version"),
 ])
 def test_publish_rejects_bad_packages(client, data, needle):
@@ -100,8 +103,8 @@ def test_publish_rejects_bad_packages(client, data, needle):
 
 
 def test_publish_rejects_tampered_file(client):
-    files = {"app/__init__.py": b'DETECTOR_VERSION = "1.3.0"\n', "app/server.py": b"app = None\n", "web/index.html": b"x"}
-    m = {"schema_version": 1, "kind": "detector", "version": "1.3.0", "requires_base": BASE,
+    files = {"app/__init__.py": b'DETECTOR_VERSION = "V3"\n', "app/server.py": b"app = None\n", "web/index.html": b"x"}
+    m = {"schema_version": 1, "kind": "detector", "version": "V3", "requires_base": BASE,
          "files": {p: hashlib.sha256(d).hexdigest() for p, d in files.items()}}
     files["app/server.py"] = b"evil = 1\n"
     r = publish(client, swpkg(files=files, man=m))
@@ -133,33 +136,49 @@ def test_signature_verified_when_public_key_configured(tmp_path):
 
 
 def test_check_offers_visible_versions_and_download(client, settings):
-    d13, d14 = swpkg("1.3.0"), swpkg("1.4.0", base="other-base")
+    d13, d14 = swpkg("V3"), swpkg("V4", base="other-base")
     publish(client, d13, notes="for all")
     publish(client, d14, customers="custB", notes="B only")
     a = check(client, detector_base=BASE, software_running="builtin").json()["software"]
-    assert a["current"] == "1.2.0" and a["base"] == BASE
-    assert a["available"] == [{"version": "1.3.0", "requires_base": BASE, "notes": "for all", "published": a["available"][0]["published"],
+    assert a["current"] == "V2" and a["base"] == BASE
+    assert a["available"] == [{"version": "V3", "requires_base": BASE, "notes": "for all", "published": a["available"][0]["published"],
                                "package_sha256": hashlib.sha256(d13).hexdigest(), "package_bytes": len(d13)}]
     b = check(client, headers=B).json()["software"]
-    assert [v["version"] for v in b["available"]] == ["1.4.0", "1.3.0"] and b["available"][0]["requires_base"] == "other-base"
-    r = client.get("/api/updates/software/1.3.0/package", headers=A)
+    assert [v["version"] for v in b["available"]] == ["V4", "V3"] and b["available"][0]["requires_base"] == "other-base"
+    r = client.get("/api/updates/software/V3/package", headers=A)
     assert r.status_code == 200 and r.content == d13 and r.headers["x-package-sha256"] == hashlib.sha256(d13).hexdigest()
-    assert client.get("/api/updates/software/1.4.0/package", headers=A).status_code == 404      # not visible to A
-    assert client.get("/api/updates/software/1.4.0/package", headers=B).content == d14
-    assert client.get("/api/updates/software/1.3.0/package", headers=P).status_code == 401
-    assert client.get("/api/updates/software/9.9.9/package", headers=A).status_code == 404
-    client.delete("/api/updates/software/1.3.0", headers=P)
+    assert client.get("/api/updates/software/V4/package", headers=A).status_code == 404      # not visible to A
+    assert client.get("/api/updates/software/V4/package", headers=B).content == d14
+    assert client.get("/api/updates/software/V3/package", headers=P).status_code == 401
+    assert client.get("/api/updates/software/V99/package", headers=A).status_code == 404
+    client.delete("/api/updates/software/V3", headers=P)
     assert check(client).json()["software"]["available"] == []
-    assert client.get("/api/updates/software/1.3.0/package", headers=A).status_code == 404
+    assert client.get("/api/updates/software/V3/package", headers=A).status_code == 404
     # check-in records base + running version
     c = client.get("/api/updates/clients", headers=P).json()["clients"][0]
-    assert c["customer"] == "custA" and c["detector_version"] == "1.2.0"
+    assert c["customer"] == "custA" and c["detector_version"] == "V2"
 
 
 def test_checkin_records_software_fields(client):
-    check(client, detector_base=BASE, software_running="1.3.0")
+    check(client, detector_base=BASE, software_running="V3")
     c = client.get("/api/updates/clients", headers=P).json()["clients"][0]
-    assert c["detector_base"] == BASE and c["software_running"] == "1.3.0"
+    assert c["detector_base"] == BASE and c["software_running"] == "V3"
     check(client, detector_base=5, software_running=["x"])
     c = client.get("/api/updates/clients", headers=P).json()["clients"][0]
     assert c["detector_base"] is None and c["software_running"] is None
+
+
+def test_version_names_and_legacy_directories(client, settings):
+    from app.software import VERSION_RE, version_key
+    assert all(VERSION_RE.match(v) for v in ("V1", "V2", "V10", "V9999"))
+    assert not any(VERSION_RE.match(v) for v in ("v1", "V0", "V01", "V1.2", "1.2.0", "V10000", "V1\n", "V\u0661", ""))
+    assert version_key("V10") > version_key("V9") > version_key("1.2.0") == version_key("junk") == (-1,)
+    assert publish(client, swpkg("V9")).status_code == 201 and publish(client, swpkg("V10")).status_code == 201
+    legacy = settings.data / "software" / "1.2.1"                     # published under the old x.y.z scheme
+    legacy.mkdir()
+    (legacy / "package.zip").write_bytes(b"x")
+    (legacy / "release.json").write_text(json.dumps({"version": "1.2.1", "requires_base": BASE, "customers": []}))
+    assert [v["version"] for v in client.get("/api/updates/software", headers=P).json()["versions"]] == ["V10", "V9"]
+    assert [a["version"] for a in check(client).json()["software"]["available"]] == ["V10", "V9"]
+    assert client.get("/api/updates/software/1.2.1/package", headers=A).status_code == 404
+    assert client.delete("/api/updates/software/1.2.1", headers=P).status_code == 404 and legacy.is_dir()

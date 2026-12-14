@@ -44,7 +44,7 @@ class SoftwareUpdateError(Exception):
 
 
 def _vkey(v):
-    return swpkg.version_key(v) if swpkg else (-1, -1, -1)
+    return swpkg.version_key(v) if swpkg else (-1,)
 
 
 def clean_offer(o):
@@ -180,7 +180,7 @@ class SoftwareManager:
         if not self.enabled:
             raise SoftwareUpdateError(409, self.reason)
         if not isinstance(version, str) or not (version == BUILTIN or swpkg.parse_version(version)):
-            raise SoftwareUpdateError(422, "version must be 'builtin' or x.y.z")
+            raise SoftwareUpdateError(422, "version must be 'builtin' or a version name like V2")
         if self._lock.locked() or self._busy():
             raise SoftwareUpdateError(409, "a version switch is already in progress - wait for it to finish")
         async with self._lock:

@@ -47,7 +47,7 @@ def make_zip(name="Pen", class_name=None, n_train=10, n_val=6, sid=None, mutate=
             fr.append({"fid": fid, "w": 320, "h": 240})
         sessions.append({"role": role, "frames": fr})
     meta = {"schema_version": 1, "submission_id": sid, "object": {"name": name, "class_name": class_name or name.lower()},
-            "detector_version": "1.1.0", "created": "2026-12-12T10:00:00Z", "sessions": sessions,
+            "detector_version": "V1", "created": "2026-12-12T10:00:00Z", "sessions": sessions,
             "counts": {"train": n_train, "val": n_val, "frames": n_train + n_val}}
     members["submission.json"] = json.dumps(meta).encode()
     if mutate:
@@ -77,7 +77,7 @@ class FakeUpdateServer:
         p, m = request.url.path, request.method
         if m == "GET" and p == "/api/updates/submissions":
             return httpx.Response(200, json={"submissions": [
-                {"submission_id": sid, "customer": c, "object": {"name": "x", "class_name": "x"}, "counts": {}, "detector_version": "1.1.0",
+                {"submission_id": sid, "customer": c, "object": {"name": "x", "class_name": "x"}, "counts": {}, "detector_version": "V1",
                  "created": "2026-12-12T10:00:00Z", "received": "2026-12-12T10:01:00Z", "sha256": v["sha"], "bytes": len(v["zip"]),
                  "fetched": None, "downloads": 0} for (c, sid), v in self.subs.items()]})
         parts = p.split("/")

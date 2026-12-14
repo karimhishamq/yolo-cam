@@ -19,7 +19,7 @@ Detector software updates (app.software + the launcher; "System updates" tab):
   GET  /api/detect/system                   {version, builtin_version, base, running, installed, available, update_available,
                                              last_failure, switching, enabled, reason, ...}
   POST /api/detect/system/check             check the update server now (same check as model updates)
-  POST /api/detect/system/apply             {"version": "x.y.z"|"builtin"} -> 202; download + verify + stage, then the launcher
+  POST /api/detect/system/apply             {"version": "V<n>"|"builtin"} -> 202; download + verify + stage, then the launcher
                                             restarts the detector on it (409 while a teaching job runs / a switch is running)
 Teach a new object (app.teach; needs UPDATE_SERVER_URL + UPDATE_CLIENT_KEY, switch off with DETECTOR_TEACH=0):
   /api/detect/teach/*   record -> select -> outline (SAM2) -> review -> send to the company (see app/teach/api.py).
@@ -476,7 +476,7 @@ def create_app(settings: Settings | None = None, loader=None, update_transport=N
         except ValueError:
             body = None
         if not isinstance(body, dict):
-            return err(400, "body must be JSON like {\"version\": \"1.2.0\"}")
+            return err(400, "body must be JSON like {\"version\": \"V2\"}")
         job = tjobs.active_id()
         if job:
             return err(409, "a teaching job is running (frame selection or outlining) - wait for it to finish or cancel it, "

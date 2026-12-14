@@ -60,16 +60,26 @@ without a new image and without Docker socket access. Model updates stay on the 
   another base is listed as "needs a new detector installation". A new image starts on its own built-in version.
 - **Data compatibility rule**: all versions share `/data` (models, teaching data). A new version must not change data in a
   way an older version cannot read (add fields, never rename/remove them; new files only), otherwise "go back" breaks.
+- **Version names = branch names**: each detector software version is named after the git branch it is released from:
+  `V1`, `V2`, `V3` ... (`V` + 1..9999, no leading zeros, uppercase `V`; ordered by the number, so `V10` is newer than
+  `V9`). Nothing else (e.g. `1.2.0`) is accepted as a version anywhere. The current code is branch `V1` = version `V1`.
 
 ### Releasing a detector version (company)
+The version is the branch name: release `V<n+1>` from a new branch `V<n+1>` (made from the last release branch or from
+the branch with the finished work).
+
 1. Once, by the person who owns releases: `python tools/gen_signing_key.py` (needs `pip install cryptography==44.0.0`).
    It writes the **private key** to `~/.yolo-cam/detector-signing.key` (mode 0600; set `SIGNING_KEY_PASSPHRASE` to encrypt
    it) and prints the **public key**. Keep the private key (and a backup) with that person: never in the repo, on the update
    server or in the trainer. Put the public key into every detector's `.env` as `DETECTOR_SOFTWARE_PUBKEY` (and optionally the
    update server's `UPDATE_SOFTWARE_PUBKEY`, which then refuses badly signed uploads). `up.ps1` / `up.sh` never create keys.
-2. Bump `DETECTOR_VERSION` in `detector/app/__init__.py` (semver `x.y.z`, every published version needs a new number) and commit.
-3. `python tools/build_detector_package.py --key ~/.yolo-cam/detector-signing.key --notes "What changed"` -> `dist/yolo-cam-detector-<version>.zip`
-   (only `detector/app` + `detector/web`, signed, self-checked; prints version, base, sha256).
+2. Create the release branch and set the same name in the code, e.g. for the release after `V1`:
+   `git checkout -b V2`, set `DETECTOR_VERSION = "V2"` in `detector/app/__init__.py`, commit. Every published version
+   needs a new branch / name; a published name is never reused for other code.
+3. On that branch: `python tools/build_detector_package.py --key ~/.yolo-cam/detector-signing.key --notes "What changed"` -> `dist/yolo-cam-detector-V2.zip`
+   (only `detector/app` + `detector/web`, signed, self-checked; prints version, base, sha256). The tool refuses to build
+   when the checked-out branch is a `V<n>` branch with another name than `DETECTOR_VERSION` (`--allow-branch-mismatch`
+   overrides) and only warns on other branches (main, feature branches, a copy without git).
 4. `UPDATE_PUBLISH_KEY=<publisher key> python tools/publish_detector.py --server http://localhost:<UPDATE_PORT> dist/yolo-cam-detector-<version>.zip [--customers a,b]`
    (empty customers = all). `--list` shows published versions, `--unpublish <version>` removes one (installed copies stay).
 5. Detectors see it at their next check (or "Check for updates") in **System updates**.

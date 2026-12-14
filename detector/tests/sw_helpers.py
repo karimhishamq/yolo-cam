@@ -29,7 +29,7 @@ def manifest(files, version, base=BASE, notes=""):
             "notes": notes, "files": {p: hashlib.sha256(d).hexdigest() for p, d in files.items()}}
 
 
-def make_pkg(path, key, version="1.3.0", base=BASE, files=None, man=None, extra=None, skip=(), sig=None, notes=""):
+def make_pkg(path, key, version="V3", base=BASE, files=None, man=None, extra=None, skip=(), sig=None, notes=""):
     """Signed package zip. files: override the tree; man: override the manifest dict (signed as given);
     extra: {name: bytes} additional zip members (not in the manifest); skip: members to leave out; sig: raw signature bytes."""
     files = files if files is not None else tree(version)

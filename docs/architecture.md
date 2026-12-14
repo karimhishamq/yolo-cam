@@ -46,9 +46,9 @@ then deletes it on the update server -> the company trains by hand -> Publish ->
 | DELETE `/api/detect/models/{id}` | **temporary**, same flag. `custom:<id>` or `<id>`; 400 for built-in COCO models; 404 unknown. |
 | GET `/api/detect/updates` | `{enabled, detector_version, last_check, last_error, check_interval_s, applying, available:[offer...], models:[{key, model_id, name, installed_release, rollback_from, latest, releases:[{release, version, published, notes, package_bytes, package_sha256, installed}]}]}`. `enabled=false` (and empty lists) when `UPDATE_SERVER_URL` is empty. |
 | POST `/api/detect/updates/check` | check now; 429 if the last check was < 5 s ago; 404 when updates are off. |
-| GET `/api/detect/system` | detector software (System updates tab): `{enabled, reason, version, builtin_version, base, running:"builtin"\|"x.y.z", installed:[{version, requires_base, created, notes, installable, reason}], available:[{version, requires_base, notes, published, package_sha256, package_bytes, installed, installable, reason}], update_available, last_failure:{version, reason, time, rolled_back_to}\|null, previous, switching:{target, since, phase:"requested"\|"starting"}\|null, applying, server, last_check, check_error, switch_timeout_s}` |
+| GET `/api/detect/system` | detector software (System updates tab): `{enabled, reason, version, builtin_version, base, running:"builtin"\|"V<n>", installed:[{version, requires_base, created, notes, installable, reason}], available:[{version, requires_base, notes, published, package_sha256, package_bytes, installed, installable, reason}], update_available, last_failure:{version, reason, time, rolled_back_to}\|null, previous, switching:{target, since, phase:"requested"\|"starting"}\|null, applying, server, last_check, check_error, switch_timeout_s}` |
 | POST `/api/detect/system/check` | check the update server now (the same check as model updates); 404 without `UPDATE_SERVER_URL` |
-| POST `/api/detect/system/apply` | `{"version": "x.y.z"\|"builtin"}` -> download (if not installed) + verify + stage, then a switch request to the launcher; **202** `{switching_to, request, system}`. 409 teaching job running / switch in progress / already running / other base / updates off; 404 not offered; 422 bad version, checksum or signature; 502 server unreachable; 503 no update server for a download |
+| POST `/api/detect/system/apply` | `{"version": "V<n>"\|"builtin"}` -> download (if not installed) + verify + stage, then a switch request to the launcher; **202** `{switching_to, request, system}`. 409 teaching job running / switch in progress / already running / other base / updates off; 404 not offered; 422 bad version, checksum or signature; 502 server unreachable; 503 no update server for a download |
 | POST `/api/detect/updates/{key}/apply` | optional JSON `{"release": N}` (default: latest offered; an older release = rollback). 201 `{installed, updates}`; 404 not offered / unpublished; 409 already installed or another apply running; 422 checksum mismatch or package invalid; 502 update server unreachable. Not gated by `DETECTOR_ALLOW_IMPORT`. |
 
 `/api/detect/models` entries of update-installed models also carry `source:"update"`, `key`, `release`, `rollback_from`.
@@ -65,7 +65,7 @@ All POST/DELETE endpoints and the WebSocket refuse cross-site requests (`Origin`
 - Env: `DETECTOR_DATA`, `FAST_MODEL`, `ACCURATE_MODEL`, `DETECTOR_THREADS` (default: CPU count), `CUSTOM_MODEL_CACHE`,
   `DETECTOR_ALLOW_IMPORT` (default 1), `DETECTOR_MAX_IMPORT_MB` (default 200), `UPDATE_SERVER_URL` (empty = updates off),
   `UPDATE_CLIENT_KEY`, `UPDATE_CHECK_S` (default 21600; the server's `check_interval_s` overrides it; floor 10 s),
-  `UPDATE_MAX_MB` (default 300). `DETECTOR_VERSION` (code constant in `app/__init__.py`, now "1.2.0") is reported on every check and is the version of packages built from the tree.
+  `UPDATE_MAX_MB` (default 300). `DETECTOR_VERSION` (code constant in `app/__init__.py`, now "V1" = the name of the branch it is released from, see "Detector software updates") is reported on every check and is the version of packages built from the tree.
 - Update client: `app/updates.py` (background task in the server lifespan: first check ~3 s after startup, then every
   interval, retry within 5 min after a failure; never crashes the app, errors are kept in `last_error`). The same check
   carries `detector_base` + `software_running` and feeds the reply's `software` list to `app/software.py`.
@@ -242,7 +242,7 @@ A zip with exactly these members (no directories, nothing else, no `..`/absolute
 
 ```json
 {"schema_version": 1, "submission_id": "3f0c2a8e-1b7d-4c55-9a40-2f1e0d9c7b11",
- "object": {"name": "bottle", "class_name": "bottle"}, "detector_version": "1.1.0", "created": "2026-12-13T10:00:00Z",
+ "object": {"name": "bottle", "class_name": "bottle"}, "detector_version": "V1", "created": "2026-12-13T10:00:00Z",
  "sessions": [{"role": "train", "frames": [{"fid": "000012", "w": 960, "h": 540}]}, {"role": "val", "frames": [...]}],
  "counts": {"train": 50, "val": 20, "frames": 70}}
 ```
@@ -261,13 +261,13 @@ and its in-container supervisor (the **launcher**) restarts the detector process
 ```
 container (read-only rootfs, uid 10001, init: true)
   python -m launcher                     /app/launcher (image; never updated; writes /data/software/state.json)
-    `- child: uvicorn app.server:app      --app-dir /app (built-in) or /data/software/versions/<x.y.z> ; 0.0.0.0:8765
+    `- child: uvicorn app.server:app      --app-dir /app (built-in) or /data/software/versions/<V<n>> ; 0.0.0.0:8765
          app/software.py  -- request.json -->  launcher   (switch request; the launcher stops/starts the child)
 ```
 - Package (schema_version 1), built by `tools/build_detector_package.py`: zip with exactly `manifest.json`, `signature` and
   files under `app/` and `web/` (path regex `^(app|web)(/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}){1,8}$`; no directory entries,
   symlinks, absolute paths, `..`, duplicates, encryption; <= 5000 files, <= 50 MB uncompressed).
-  `manifest.json` = `{schema_version:1, kind:"detector", version:"x.y.z", requires_base, created, notes, files:{"app/server.py":"<sha256>", ...}}`
+  `manifest.json` = `{schema_version:1, kind:"detector", version:"V<n>", requires_base, created, notes, files:{"app/server.py":"<sha256>", ...}}`
   (every file, exact). `signature` = base64 ed25519 signature over the exact bytes of manifest.json.
   Verification (`detector/launcher/swpkg.py`): signature with `DETECTOR_SOFTWARE_PUBKEY` first (nothing in the manifest is
   trusted before), manifest schema, file set == manifest set, every SHA-256, `app/server.py` + `app/__init__.py` present
@@ -278,7 +278,7 @@ container (read-only rootfs, uid 10001, init: true)
   those files = new base = "needs a new detector installation" for packages built afterwards. (`torch` is unpinned in
   requirements-teach.txt, so two builds of one base can differ in torch; pin it if that matters.)
 - Detector volume: `/data/software/state.json` (launcher only: `current`, `previous`, `pending`, `pending_since`,
-  `builtin_version`, `last_failure`, `failures[20]`, `history[50]`), `request.json` (app -> launcher), `versions/<x.y.z>/{app,
+  `builtin_version`, `last_failure`, `failures[20]`, `history[50]`), `request.json` (app -> launcher), `versions/<V<n>>/{app,
   web, manifest.json, signature}`, staging `versions/.tmp-*`, downloads `downloads/.tmp-*.zip`. Installed versions are kept
   up to `DETECTOR_SOFTWARE_KEEP` (5); older ones are pruned, never the running/current/previous/pending one.
 - Switch: `POST /api/detect/system/apply` -> (download, sha256 vs the offer, full verification, extract to staging, verify
@@ -300,6 +300,14 @@ container (read-only rootfs, uid 10001, init: true)
 - Company tooling: `tools/gen_signing_key.py` (once; private key file 0600, prints the public key), `tools/build_detector_package.py`,
   `tools/publish_detector.py`. The private key stays with a person; the update server never sees it (it optionally verifies
   with the public key, `UPDATE_SOFTWARE_PUBKEY`).
+- **Version names** (owner decision): a detector software version is named after the git branch it is released from:
+  `V` + 1..9999 without leading zeros, uppercase `V` (`^V([1-9][0-9]{0,3})$`): `V1`, `V2`, ... `V10`; ordered by the number
+  (`V10` > `V9`). No other format is a version anywhere (swpkg, the app, the System updates UI, the update server); the
+  next release is branch `V<n+1>` with `DETECTOR_VERSION = "V<n+1>"`. `build_detector_package.py` refuses to build on a
+  `V<n>` branch whose name differs from `DETECTOR_VERSION` (`--allow-branch-mismatch` overrides) and only warns on other
+  branches / without git. Names in other formats (e.g. legacy `1.2.1` directories or state entries from before the
+  rename) are ignored: never listed, offered, run or pruned; a `current`/`previous`/`pending` with such a name falls back
+  to the built-in version / null. Model releases (key + release number) and the update server's own version are unchanged.
 
 ## Not yet (planned, not designed against)
 - Signed model packages (TODO markers in `detector/app/install_model.py`, `update-server/app/package.py`).

@@ -1,8 +1,8 @@
 """Publish / list / unpublish detector software packages on the update server (company tool, standard library only).
 
-    python tools/publish_detector.py --server http://localhost:18083 dist/yolo-cam-detector-1.2.0.zip [--notes ".."] [--customers a,b]
+    python tools/publish_detector.py --server http://localhost:18083 dist/yolo-cam-detector-V2.zip [--notes ".."] [--customers a,b]
     python tools/publish_detector.py --server ... --list
-    python tools/publish_detector.py --server ... --unpublish 1.2.0
+    python tools/publish_detector.py --server ... --unpublish V2
 
 Publisher key: env UPDATE_PUBLISH_KEY (the same key the trainer uses), or --key-env NAME to read another variable.
 Server: --server or env PUBLISH_SERVER_URL. Empty customers = visible to all customers.
@@ -40,7 +40,7 @@ def main(argv=None):
     ap.add_argument("--notes", default="")
     ap.add_argument("--customers", default="", help="comma list of customer ids (empty = all)")
     ap.add_argument("--list", action="store_true")
-    ap.add_argument("--unpublish", metavar="VERSION")
+    ap.add_argument("--unpublish", metavar="VERSION", help="version name to unpublish, e.g. V2")
     a = ap.parse_args(argv)
     server = a.server.rstrip("/")
     key = (os.environ.get(a.key_env) or "").strip()

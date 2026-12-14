@@ -1,13 +1,13 @@
 """Detector software updates API (/api/detect/system*, app/software.py) against a fake update server
 (httpx.MockTransport): listing, base compatibility, download + verify + stage + switch request, refusals, pruning."""
 import hashlib
+import importlib
 import json
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app import DETECTOR_VERSION
 from app.server import Settings, create_app
 from launcher import swpkg
 from conftest import make_onnx
@@ -15,6 +15,15 @@ from sw_helpers import BASE, keypair, make_pkg
 
 KEY = "k" * 24
 URL = "http://updates.test"
+# The real built-in version is V1 (nothing can be older). These tests run the detector as built-in V10 so that V1..V6 are
+# OLDER versions (revert, prune) and V77..V92 newer ones; V10 vs V6/V90 also checks numeric (not text) ordering.
+DETECTOR_VERSION = "V10"
+
+
+@pytest.fixture(autouse=True)
+def builtin_v10(monkeypatch):
+    for name in ("app", "app.software", "app.server", "app.updates"):
+        monkeypatch.setattr(importlib.import_module(name), "DETECTOR_VERSION", DETECTOR_VERSION)
 
 
 class FakeServer:
@@ -114,9 +123,9 @@ def test_disabled_reasons(env, fake, change, needle):
 
 def test_check_lists_versions_with_installability(client, fake, env, keys):
     s, tmp = env
-    fake.add("9.0.0", pkg(tmp, keys[0], "9.0.0"), notes="newest")
-    fake.add("9.1.0", pkg(tmp, keys[0], "9.1.0", base="other-base"), base="other-base")
-    fake.add("1.0.3", pkg(tmp, keys[0], "1.0.3"))
+    fake.add("V90", pkg(tmp, keys[0], "V90"), notes="newest")
+    fake.add("V91", pkg(tmp, keys[0], "V91", base="other-base"), base="other-base")
+    fake.add("V4", pkg(tmp, keys[0], "V4"))
     fake.add(DETECTOR_VERSION, pkg(tmp, keys[0], DETECTOR_VERSION))
     v = client.get("/api/detect/system").json()
     assert v["enabled"] and v["available"] == [] and v["update_available"] is None and v["server"] is True
@@ -125,100 +134,100 @@ def test_check_lists_versions_with_installability(client, fake, env, keys):
     assert fake.checks[-1]["detector_base"] == BASE and fake.checks[-1]["software_running"] == "builtin"
     v = r.json()
     av = {a["version"]: a for a in v["available"]}
-    assert list(av) == ["9.1.0", "9.0.0", DETECTOR_VERSION, "1.0.3"]
-    assert av["9.0.0"]["installable"] and av["9.0.0"]["notes"] == "newest" and av["1.0.3"]["installable"]
-    assert not av["9.1.0"]["installable"] and "new detector installation" in av["9.1.0"]["reason"]
+    assert list(av) == ["V91", "V90", DETECTOR_VERSION, "V4"]
+    assert av["V90"]["installable"] and av["V90"]["notes"] == "newest" and av["V4"]["installable"]
+    assert not av["V91"]["installable"] and "new detector installation" in av["V91"]["reason"]
     assert not av[DETECTOR_VERSION]["installable"] and "running" in av[DETECTOR_VERSION]["reason"]
-    assert v["update_available"]["version"] == "9.0.0"          # newest INSTALLABLE newer version
+    assert v["update_available"]["version"] == "V90"          # newest INSTALLABLE newer version
     assert v["switching"] is None and v["last_failure"] is None
 
 
 def test_failed_version_is_not_offered_again(client, fake, env, keys):
     s, tmp = env
-    fake.add("9.0.0", pkg(tmp, keys[0], "9.0.0"))
-    fake.add("8.0.0", pkg(tmp, keys[0], "8.0.0"))
+    fake.add("V90", pkg(tmp, keys[0], "V90"))
+    fake.add("V80", pkg(tmp, keys[0], "V80"))
     lay = layout(env)
     st = lay.read_state()
-    st["failures"] = [{"version": "9.0.0", "reason": "exited with code 1 while starting", "time": "2026-12-14T11:56:17Z",
+    st["failures"] = [{"version": "V90", "reason": "exited with code 1 while starting", "time": "2026-12-14T11:56:17Z",
                        "rolled_back_to": "builtin"}]
     st["last_failure"] = None                               # e.g. the customer moved on to another version since
     lay.write_state(st)
     v = client.post("/api/detect/system/check").json()
     av = {a["version"]: a for a in v["available"]}
-    assert av["9.0.0"]["failed"]["reason"].startswith("exited") and av["9.0.0"]["installable"]   # still selectable
-    assert av["8.0.0"]["failed"] is None and v["update_available"]["version"] == "8.0.0"         # never re-offered
+    assert av["V90"]["failed"]["reason"].startswith("exited") and av["V90"]["installable"]   # still selectable
+    assert av["V80"]["failed"] is None and v["update_available"]["version"] == "V80"         # never re-offered
 
 
 def test_apply_downloads_verifies_stages_and_requests_switch(client, fake, env, keys):
     s, tmp = env
-    fake.add("9.0.0", pkg(tmp, keys[0], "9.0.0"))
+    fake.add("V90", pkg(tmp, keys[0], "V90"))
     client.post("/api/detect/system/check")
-    r = client.post("/api/detect/system/apply", json={"version": "9.0.0"})
+    r = client.post("/api/detect/system/apply", json={"version": "V90"})
     assert r.status_code == 202, r.text
-    assert r.json()["switching_to"] == "9.0.0" and r.json()["system"]["switching"]["target"] == "9.0.0"
+    assert r.json()["switching_to"] == "V90" and r.json()["system"]["switching"]["target"] == "V90"
     lay = layout(env)
-    assert lay.read_request()["target"] == "9.0.0"
-    assert swpkg.verify_dir(lay.versions / "9.0.0", swpkg.load_public_key(keys[1]), BASE)["version"] == "9.0.0"
+    assert lay.read_request()["target"] == "V90"
+    assert swpkg.verify_dir(lay.versions / "V90", swpkg.load_public_key(keys[1]), BASE)["version"] == "V90"
     assert not list(lay.downloads.iterdir())
     v = client.get("/api/detect/system").json()
-    assert [i["version"] for i in v["installed"]] == ["9.0.0"]
+    assert [i["version"] for i in v["installed"]] == ["V90"]
     # a second switch while this one is pending -> 409
     r = client.post("/api/detect/system/apply", json={"version": "builtin"})
     assert r.status_code == 409 and "in progress" in r.json()["error"]
     # the launcher picked it up and is trying it: still busy
     lay.take_request()
-    lay.write_state({**swpkg.default_state(), "pending": "9.0.0"})
+    lay.write_state({**swpkg.default_state(), "pending": "V90"})
     assert client.get("/api/detect/system").json()["switching"]["phase"] == "starting"
     assert client.post("/api/detect/system/apply", json={"version": "builtin"}).status_code == 409
 
 
 def test_installed_version_switches_without_the_update_server(client, fake, env, keys):
     s, tmp = env
-    fake.add("9.0.0", pkg(tmp, keys[0], "9.0.0"))
+    fake.add("V90", pkg(tmp, keys[0], "V90"))
     client.post("/api/detect/system/check")
-    assert client.post("/api/detect/system/apply", json={"version": "9.0.0"}).status_code == 202
+    assert client.post("/api/detect/system/apply", json={"version": "V90"}).status_code == 202
     lay = layout(env)
     lay.take_request()
     fake.down = True
-    assert client.post("/api/detect/system/apply", json={"version": "9.0.0"}).status_code == 202
-    assert fake.downloads == ["9.0.0"]
+    assert client.post("/api/detect/system/apply", json={"version": "V90"}).status_code == 202
+    assert fake.downloads == ["V90"]
 
 
 def test_tampered_installed_copy_is_downloaded_again(client, fake, env, keys):
     s, tmp = env
-    fake.add("9.0.0", pkg(tmp, keys[0], "9.0.0"))
+    fake.add("V90", pkg(tmp, keys[0], "V90"))
     client.post("/api/detect/system/check")
-    client.post("/api/detect/system/apply", json={"version": "9.0.0"})
+    client.post("/api/detect/system/apply", json={"version": "V90"})
     lay = layout(env)
     lay.take_request()
-    (lay.versions / "9.0.0" / "app" / "server.py").write_text("evil = 1\n")
-    assert client.post("/api/detect/system/apply", json={"version": "9.0.0"}).status_code == 202
-    assert fake.downloads == ["9.0.0", "9.0.0"]
-    assert (lay.versions / "9.0.0" / "app" / "server.py").read_text() != "evil = 1\n"
+    (lay.versions / "V90" / "app" / "server.py").write_text("evil = 1\n")
+    assert client.post("/api/detect/system/apply", json={"version": "V90"}).status_code == 202
+    assert fake.downloads == ["V90", "V90"]
+    assert (lay.versions / "V90" / "app" / "server.py").read_text() != "evil = 1\n"
 
 
 def test_refusals(client, fake, env, keys):
     s, tmp = env
     other, _ = keypair()
-    fake.add("9.0.0", pkg(tmp, other, "9.0.0"))                     # not signed by the company key
-    fake.add("9.1.0", pkg(tmp, keys[0], "9.1.0"))
-    fake.corrupt.add("9.1.0")
-    fake.add("9.2.0", pkg(tmp, keys[0], "9.2.0", base="other-base"), base="other-base")
+    fake.add("V90", pkg(tmp, other, "V90"))                     # not signed by the company key
+    fake.add("V91", pkg(tmp, keys[0], "V91"))
+    fake.corrupt.add("V91")
+    fake.add("V92", pkg(tmp, keys[0], "V92", base="other-base"), base="other-base")
     client.post("/api/detect/system/check")
-    r = client.post("/api/detect/system/apply", json={"version": "9.0.0"})
+    r = client.post("/api/detect/system/apply", json={"version": "V90"})
     assert r.status_code == 422 and "signature" in r.json()["error"]
-    r = client.post("/api/detect/system/apply", json={"version": "9.1.0"})
+    r = client.post("/api/detect/system/apply", json={"version": "V91"})
     assert r.status_code == 422 and "checksum" in r.json()["error"]
-    r = client.post("/api/detect/system/apply", json={"version": "9.2.0"})
+    r = client.post("/api/detect/system/apply", json={"version": "V92"})
     assert r.status_code == 409 and "new detector installation" in r.json()["error"]
-    assert client.post("/api/detect/system/apply", json={"version": "7.7.7"}).status_code == 404
+    assert client.post("/api/detect/system/apply", json={"version": "V77"}).status_code == 404
     assert client.post("/api/detect/system/apply", json={"version": "../x"}).status_code == 422
     assert client.post("/api/detect/system/apply", content=b"nope").status_code == 400
     r = client.post("/api/detect/system/apply", json={"version": "builtin"})
     assert r.status_code == 409 and "already running" in r.json()["error"]
     r = client.post("/api/detect/system/apply", json={"version": DETECTOR_VERSION})
     assert r.status_code == 409
-    r = client.post("/api/detect/system/apply", json={"version": "9.1.0"}, headers={"Origin": "http://evil.test"})
+    r = client.post("/api/detect/system/apply", json={"version": "V91"}, headers={"Origin": "http://evil.test"})
     assert r.status_code == 403
     assert client.post("/api/detect/system/check", headers={"Origin": "http://evil.test"}).status_code == 403
     lay = layout(env)
@@ -227,10 +236,10 @@ def test_refusals(client, fake, env, keys):
 
 def test_revert_to_builtin_from_installed_version(env, fake):
     s, _ = env
-    s.software_running = "9.0.0"
+    s.software_running = "V90"
     with app_client(s, fake) as c:
         v = c.get("/api/detect/system").json()
-        assert v["running"] == "9.0.0"
+        assert v["running"] == "V90"
         r = c.post("/api/detect/system/apply", json={"version": "builtin"})
         assert r.status_code == 202 and layout(env).read_request()["target"] == "builtin"
 
@@ -243,23 +252,23 @@ def test_blocked_while_a_teaching_job_runs(env, fake):
 
 def test_last_failure_from_launcher_state(client, env):
     lay = layout(env)
-    lay.write_state({**swpkg.default_state(), "last_failure": {"version": "9.0.0", "reason": "did not become healthy within 60 s",
+    lay.write_state({**swpkg.default_state(), "last_failure": {"version": "V90", "reason": "did not become healthy within 60 s",
                                                                "time": "t", "rolled_back_to": "builtin"}})
     v = client.get("/api/detect/system").json()
-    assert v["last_failure"]["version"] == "9.0.0" and v["last_failure"]["rolled_back_to"] == "builtin"
+    assert v["last_failure"]["version"] == "V90" and v["last_failure"]["rolled_back_to"] == "builtin"
 
 
 def test_prune_keeps_newest_and_protected(client, fake, env, keys):
     s, tmp = env
     lay = layout(env)
     pub = swpkg.load_public_key(keys[1])
-    for v in ("1.0.0", "1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5"):
+    for v in ("V1", "V2", "V3", "V4", "V5", "V6"):
         lay.install_zip(make_pkg(tmp / f"p{v}.zip", keys[0], v), pub, BASE)
-    lay.write_state({**swpkg.default_state(), "previous": "1.0.0"})
-    fake.add("9.0.0", pkg(tmp, keys[0], "9.0.0"))
+    lay.write_state({**swpkg.default_state(), "previous": "V1"})
+    fake.add("V90", pkg(tmp, keys[0], "V90"))
     client.post("/api/detect/system/check")
-    assert client.post("/api/detect/system/apply", json={"version": "9.0.0"}).status_code == 202
-    assert lay.installed() == ["9.0.0", "1.0.5", "1.0.4", "1.0.3", "1.0.0"]      # 5 kept; 1.0.0 is `previous`
+    assert client.post("/api/detect/system/apply", json={"version": "V90"}).status_code == 202
+    assert lay.installed() == ["V90", "V6", "V5", "V4", "V1"]      # 5 kept; V1 is `previous`
 
 
 def test_no_update_server(env, fake):
@@ -269,4 +278,33 @@ def test_no_update_server(env, fake):
         v = c.get("/api/detect/system").json()
         assert v["enabled"] and v["server"] is False and v["available"] == []
         assert c.post("/api/detect/system/check").status_code == 404
-        assert c.post("/api/detect/system/apply", json={"version": "9.0.0"}).status_code == 404
+        assert c.post("/api/detect/system/apply", json={"version": "V90"}).status_code == 404
+
+
+def test_legacy_version_names_are_ignored(client, fake, env, keys):
+    """Directories / state entries / offers named like the old x.y.z scheme (e.g. left on a test VM) are not versions:
+    never listed, offered, pruned or switched to; nothing crashes."""
+    s, tmp = env
+    lay = layout(env)
+    lay.ensure()
+    pub = swpkg.load_public_key(keys[1])
+    lay.install_zip(make_pkg(tmp / "v4.zip", keys[0], "V4"), pub, BASE)
+    for legacy in ("1.2.1", "1.2.2"):                       # a complete old-style install (copied tree, old name)
+        d = lay.versions / legacy
+        d.mkdir()
+        (d / "manifest.json").write_text(json.dumps({"version": legacy, "requires_base": BASE}))
+        (d / "app").mkdir()
+    lay.write_state({**swpkg.default_state(), "current": "1.2.2", "previous": "1.2.1", "pending": "1.2.1",
+                     "last_failure": {"version": "1.2.1", "reason": "old", "time": "t", "rolled_back_to": "1.2.2"},
+                     "failures": [{"version": "1.2.1", "reason": "old", "time": "t"}]})
+    fake.sw["1.2.3"] = {"zip": b"x", "sha": "0" * 64, "base": BASE, "notes": ""}    # a legacy offer from the server
+    v = client.post("/api/detect/system/check").json()
+    assert [i["version"] for i in v["installed"]] == ["V4"]
+    assert [a["version"] for a in v["available"]] == []
+    assert v["previous"] is None and v["switching"] is None and v["last_failure"]["version"] == "1.2.1"
+    for bad in ("1.2.1", "1.2.3", "v4", "V04"):
+        r = client.post("/api/detect/system/apply", json={"version": bad})
+        assert r.status_code == 422 and "V2" in r.json()["error"], (bad, r.text)
+    assert client.post("/api/detect/system/apply", json={"version": "V4"}).status_code == 202
+    assert lay.read_request()["target"] == "V4"
+    assert (lay.versions / "1.2.1").is_dir() and (lay.versions / "1.2.2").is_dir()   # left alone

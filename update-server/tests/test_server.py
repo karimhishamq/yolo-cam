@@ -51,7 +51,7 @@ def publish(c, data, headers=P, **form):
     return c.post("/api/updates/releases", files={"file": ("p.zip", data, "application/zip")}, data=form, headers=headers)
 
 
-def check(c, installed=(), headers=A, version="1.0.0"):
+def check(c, installed=(), headers=A, version="V1"):
     return c.post("/api/updates/check", json={"detector_version": version, "installed": list(installed)}, headers=headers)
 
 
@@ -158,7 +158,7 @@ def test_check_new_update_up_to_date_and_visibility(client):
     publish(client, package("m2-pen-mouse", onnx=b"v2"), key="pen-mouse", customers="custB", notes="B only")    # r2 B only
     publish(client, package("m-helmet", name="Helmets", onnx=b"h"), customers="custB")                         # helmets r1 B only
     a = check(client).json()
-    assert a["check_interval_s"] == 21600 and a["software"] == {"current": "1.0.0", "base": None, "available": []} and a["server_time"].endswith("Z")
+    assert a["check_interval_s"] == 21600 and a["software"] == {"current": "V1", "base": None, "available": []} and a["server_time"].endswith("Z")
     assert [(m["key"], m["release"], m["kind"], m["installed_release"]) for m in a["models"]] == [("pen-mouse", 1, "new", None)]
     m = a["models"][0]
     assert m["name"] == "Pen+Mouse" and m["classes"] == ["pen", "mouse"] and m["package_sha256"] and m["package_bytes"] > 0
@@ -214,9 +214,9 @@ def test_download_visibility_old_releases_and_unpublish(client):
 def test_clients_recorded(client, settings):
     lst = client.get("/api/updates/clients", headers=P).json()["clients"]
     assert [(c["customer"], c["last_seen"], c["configured"]) for c in lst] == [("custA", None, True), ("custB", None, True)]
-    check(client, [{"key": "pen-mouse", "release": 3, "model_id": "m1", "version": "v"}], version="1.2.3")
-    check(client, [{"key": "pen-mouse", "release": 2, "model_id": "m0", "version": "u"}], version="1.2.3")
+    check(client, [{"key": "pen-mouse", "release": 3, "model_id": "m1", "version": "v"}], version="V3")
+    check(client, [{"key": "pen-mouse", "release": 2, "model_id": "m0", "version": "u"}], version="V3")
     c = client.get("/api/updates/clients", headers=P).json()["clients"][0]
-    assert c["customer"] == "custA" and c["detector_version"] == "1.2.3" and c["last_seen"].endswith("Z") and c["checks"] == 2
+    assert c["customer"] == "custA" and c["detector_version"] == "V3" and c["last_seen"].endswith("Z") and c["checks"] == 2
     assert c["installed"] == [{"key": "pen-mouse", "release": 2, "model_id": "m0", "version": "u"}] and c["ip"]
     assert sorted(os.listdir(settings.data / "clients")) == ["custA.json"]

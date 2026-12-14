@@ -1,6 +1,6 @@
 """Stand-in for the detector child in launcher tests: serves GET /api/detect/health on 127.0.0.1:<port>.
 
-Behaviour per running version from env FAKE_CHILD ("1.4.0=exit,1.5.0=hang"): exit = exit with code 3 after 0.3 s,
+Behaviour per running version from env FAKE_CHILD ("V4=exit,V5=hang"): exit = exit with code 3 after 0.3 s,
 hang = never answer healthy. Anything else: healthy until SIGTERM."""
 import os
 import sys

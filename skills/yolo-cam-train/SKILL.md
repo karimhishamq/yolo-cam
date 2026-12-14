@@ -28,6 +28,7 @@ Dockerfile (stages: base -> test (pytest) -> runtime; YOLO26 weights + Ultralyti
 
 ## File map (detector software updates)
 - detector/launcher/ (container CMD `python -m launcher`, baked into the image, never in a package): base.py (DETECTOR_BASE id), swpkg.py (package format, ed25519 + sha256 verification, /data/software layout, request.json), supervisor.py (child process, switch trial/commit, rollback, crash loop). detector/app/software.py (SoftwareManager: offers from the update check, download/verify/stage, switch request) + `/api/detect/system*` in server.py; UI web/system.js + systemlib.js (tab "System updates", #updates). update-server/app/software.py (+ `/api/updates/software*`). tools/{gen_signing_key,build_detector_package,publish_detector}.py at the repo root. Tests: detector/tests/test_{swpkg,launcher,software_api}.py (fake_child.py, sw_helpers.py), update-server/tests/test_software.py, detector/tests/web/systemlib.test.js.
+- Detector software version = git branch name `V<n>` (V1, V2 ...; `DETECTOR_VERSION` in detector/app/__init__.py = the branch; next release = new branch V<n+1>). No semver anywhere for detector software; build_detector_package.py refuses a V<n> branch that differs from DETECTOR_VERSION.
 - Editing launcher/, the Dockerfile or requirements*.txt changes the base id: packages built before/after are not interchangeable.
 
 ## Run tests / rebuild safely

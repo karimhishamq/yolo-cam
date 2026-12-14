@@ -44,7 +44,7 @@ def make_zip(sid=None, n_train=3, n_val=2, mutate=None, extra=(), sub_over=None,
             fr.append({"fid": fid, "w": 320, "h": 240})
         if n or role == "train":
             sessions.append({"role": role, "frames": fr})
-    sub = {"schema_version": 1, "submission_id": sid, "object": {"name": "Pen", "class_name": "pen"}, "detector_version": "1.1.0",
+    sub = {"schema_version": 1, "submission_id": sid, "object": {"name": "Pen", "class_name": "pen"}, "detector_version": "V1",
            "created": "2026-12-13T10:00:00Z", "sessions": sessions, "counts": {"train": n_train, "val": n_val, "frames": n_train + n_val}}
     sub.update(sub_over or {})
     members["submission.json"] = raw_sub if raw_sub is not None else json.dumps(sub).encode()

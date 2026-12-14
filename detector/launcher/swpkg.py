@@ -6,7 +6,7 @@ because the launcher is part of the image and never updated: every detector vers
 verification code, so a package can never weaken the check that admits it.
 
 Package = zip with exactly:
-  manifest.json   {"schema_version":1, "kind":"detector", "version":"x.y.z", "requires_base":"<DETECTOR_BASE>",
+  manifest.json   {"schema_version":1, "kind":"detector", "version":"V<n>", "requires_base":"<DETECTOR_BASE>",
                    "created":"...Z", "notes":"...", "files":{"app/server.py":"<sha256>", ...}}   (every file, exact)
   signature       base64 ed25519 signature over the exact bytes of manifest.json (company private key)
   app/...         the detector's Python package (must contain server.py + __init__.py with DETECTOR_VERSION == version)
@@ -18,7 +18,7 @@ even parsed) -> manifest -> file set == manifest set -> every SHA-256 -> version
 Data layout (detector volume):
   /data/software/state.json              written ONLY by the launcher: {current, previous, pending, last_failure, failures, history}
   /data/software/request.json            written by the app ("switch to <target>"), consumed (deleted) by the launcher
-  /data/software/versions/<x.y.z>/       {app/, web/, manifest.json, signature} - verified again before every start
+  /data/software/versions/<V<n>>/        {app/, web/, manifest.json, signature} - verified again before every start
   /data/software/versions/.tmp-*         staging (renamed into place = atomic install)
   /data/software/downloads/.tmp-*.zip    downloads in progress
 """
@@ -43,7 +43,9 @@ MAX_FILES = 5000
 MAX_MANIFEST = 1 << 20
 MAX_SIGNATURE = 1024
 PATH_RE = re.compile(r"^(app|web)(/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}){1,8}$")
-VERSION_RE = re.compile(r"^(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})$")
+# Detector software versions are named like the git branch they are built from: "V" + 1..9999 (V1, V2, ... V10), no
+# leading zeros, uppercase V only. Ordered by the number. Nothing else is a version (no semver).
+VERSION_RE = re.compile(r"^V([1-9][0-9]{0,3})\Z")       # \Z: no trailing newline; [0-9]: ASCII digits only
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 INIT_VERSION_RE = re.compile(r"""^DETECTOR_VERSION\s*=\s*["']([^"'\r\n]+)["']\s*$""", re.M)
 TOP = {"app", "web", "manifest.json", "signature"}
@@ -60,13 +62,14 @@ class SoftwareError(Exception):
 
 # ---------------- versions ----------------
 def parse_version(v):
+    """'V<n>' -> (n,); anything else (also legacy 'x.y.z' names, 'builtin', junk) -> None."""
     m = VERSION_RE.match(v) if isinstance(v, str) else None
-    return tuple(int(x) for x in m.groups()) if m else None
+    return (int(m.group(1)),) if m else None
 
 
 def version_key(v):
-    """Sort key; 'builtin' and junk sort first."""
-    return parse_version(v) or (-1, -1, -1)
+    """Sort key (V2 > V1, V10 > V9); 'builtin' and junk sort first."""
+    return parse_version(v) or (-1,)
 
 
 def init_version(text):
@@ -130,7 +133,7 @@ def validate_manifest(m) -> dict:
     if m.get("kind") != KIND:
         raise SoftwareError("manifest: 'kind' must be 'detector'")
     if parse_version(m.get("version")) is None:
-        raise SoftwareError("manifest: 'version' must be x.y.z (numbers)", "version")
+        raise SoftwareError("manifest: 'version' must be V<n> (V1, V2, ... V9999)", "version")
     rb = m.get("requires_base")
     if not isinstance(rb, str) or not 1 <= len(rb) <= 128:
         raise SoftwareError("manifest: 'requires_base' must be a string")
@@ -401,7 +404,8 @@ class Layout:
         write_json_atomic(self.state_path, s)
 
     def installed(self) -> list:
-        """Installed version names (directory names), newest first. Not verified."""
+        """Installed version names (directory names), newest first. Not verified. Directories that are not V<n> names
+        (e.g. legacy x.y.z ones) are ignored: never listed, run or pruned."""
         try:
             out = [d.name for d in self.versions.iterdir() if d.is_dir() and parse_version(d.name)]
         except OSError:

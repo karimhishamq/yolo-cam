@@ -1,6 +1,7 @@
 """Detector software package format + verification (launcher/swpkg.py) and the base id (launcher/base.py)."""
 import shutil
 import stat
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -33,18 +34,18 @@ def err(fn, code=None, match=None):
 
 def test_valid_package_inspect_install_verify(tmp_path, keys):
     k, pub = keys
-    p = make_pkg(tmp_path / "p.zip", k, "1.3.0", notes="hello")
+    p = make_pkg(tmp_path / "p.zip", k, "V3", notes="hello")
     m = swpkg.inspect_zip(p, pub, BASE)
-    assert m["version"] == "1.3.0" and m["notes"] == "hello" and set(m["files"]) == {"app/__init__.py", "app/server.py", "web/index.html"}
+    assert m["version"] == "V3" and m["notes"] == "hello" and set(m["files"]) == {"app/__init__.py", "app/server.py", "web/index.html"}
     lay = swpkg.Layout(tmp_path / "data")
-    assert lay.install_zip(p, pub, BASE)["version"] == "1.3.0"
-    vdir = lay.versions / "1.3.0"
+    assert lay.install_zip(p, pub, BASE)["version"] == "V3"
+    vdir = lay.versions / "V3"
     assert sorted(x.name for x in vdir.iterdir()) == ["app", "manifest.json", "signature", "web"]
-    assert swpkg.verify_dir(vdir, pub, BASE)["version"] == "1.3.0"
-    assert lay.installed() == ["1.3.0"]
+    assert swpkg.verify_dir(vdir, pub, BASE)["version"] == "V3"
+    assert lay.installed() == ["V3"]
     assert not list(lay.versions.glob(".tmp-*"))
     # reinstall replaces the directory atomically
-    assert lay.install_zip(p, pub, BASE)["version"] == "1.3.0" and lay.installed() == ["1.3.0"]
+    assert lay.install_zip(p, pub, BASE)["version"] == "V3" and lay.installed() == ["V3"]
 
 
 def test_signature_checks(tmp_path, keys):
@@ -54,12 +55,12 @@ def test_signature_checks(tmp_path, keys):
     err(lambda: swpkg.inspect_zip(make_pkg(tmp_path / "b.zip", k, sig=b"!!notbase64"), pub), "signature")
     err(lambda: swpkg.inspect_zip(make_pkg(tmp_path / "c.zip", k, skip=("signature",)), pub), match="no signature")
     # manifest changed after signing (e.g. a file hash swapped) -> signature fails before anything else is trusted
-    files = tree("1.3.0")
-    m = manifest(files, "1.3.0")
+    files = tree("V3")
+    m = manifest(files, "V3")
     p = make_pkg(tmp_path / "d.zip", k, man=m)
     with zipfile.ZipFile(p) as z:
         members = {n: z.read(n) for n in z.namelist()}
-    members["manifest.json"] = members["manifest.json"].replace(b"1.3.0", b"1.3.1")
+    members["manifest.json"] = members["manifest.json"].replace(b"V3", b"V31")
     with zipfile.ZipFile(tmp_path / "e.zip", "w") as z:
         for n, d in members.items():
             z.writestr(n, d)
@@ -68,10 +69,10 @@ def test_signature_checks(tmp_path, keys):
 
 def test_files_must_match_manifest(tmp_path, keys):
     k, pub = keys
-    files = tree("1.3.0")
+    files = tree("V3")
     # file content differs from the signed hash
     bad = dict(files)
-    m = manifest(files, "1.3.0")
+    m = manifest(files, "V3")
     bad["app/server.py"] = b"import os; os.system('evil')\n"
     err(lambda: swpkg.inspect_zip(make_pkg(tmp_path / "a.zip", k, files=bad, man=m), pub), "hash")
     # extra file not in the manifest
@@ -118,20 +119,21 @@ def test_symlink_encrypted_duplicate_and_caps(tmp_path, keys, monkeypatch):
 
 def test_version_and_base(tmp_path, keys):
     k, pub = keys
-    files = tree("1.3.0")
-    files["app/__init__.py"] = b'DETECTOR_VERSION = "1.2.9"\n'
-    err(lambda: swpkg.inspect_zip(make_pkg(tmp_path / "v.zip", k, "1.3.0", files=files), pub), "version")
-    err(lambda: swpkg.inspect_zip(make_pkg(tmp_path / "s.zip", k, "1.3", files=tree("1.3")), pub), "version")
-    err(lambda: swpkg.inspect_zip(make_pkg(tmp_path / "b.zip", k, "1.3.0", base="other"), pub, BASE), "base",
+    files = tree("V3")
+    files["app/__init__.py"] = b'DETECTOR_VERSION = "V29"\n'
+    err(lambda: swpkg.inspect_zip(make_pkg(tmp_path / "v.zip", k, "V3", files=files), pub), "version")
+    for bad in ("1.3.0", "v3", "V03"):                                  # legacy semver / wrong spelling: refused even if signed
+        err(lambda: swpkg.inspect_zip(make_pkg(tmp_path / f"s{bad}.zip", k, bad, files=tree(bad)), pub), "version")
+    err(lambda: swpkg.inspect_zip(make_pkg(tmp_path / "b.zip", k, "V3", base="other"), pub, BASE), "base",
         "needs a new detector installation")
-    assert swpkg.inspect_zip(make_pkg(tmp_path / "ok.zip", k, "1.3.0", base="other"), pub)["requires_base"] == "other"   # base=None: not checked
+    assert swpkg.inspect_zip(make_pkg(tmp_path / "ok.zip", k, "V3", base="other"), pub)["requires_base"] == "other"   # base=None: not checked
 
 
 def test_verify_dir_detects_tampering(tmp_path, keys):
     k, pub = keys
     lay = swpkg.Layout(tmp_path / "data")
-    lay.install_zip(make_pkg(tmp_path / "p.zip", k, "1.3.0"), pub, BASE)
-    v = lay.versions / "1.3.0"
+    lay.install_zip(make_pkg(tmp_path / "p.zip", k, "V3"), pub, BASE)
+    v = lay.versions / "V3"
     snap = tmp_path / "snap"
     shutil.copytree(v, snap)
 
@@ -157,30 +159,48 @@ def test_verify_dir_detects_tampering(tmp_path, keys):
     err(lambda: swpkg.verify_dir(v, pub, "another-base"), "base")
     other, other_pub = keypair()
     err(lambda: swpkg.verify_dir(v, swpkg.load_public_key(other_pub), BASE), "signature")
-    shutil.copytree(v, lay.versions / "1.4.0")                 # right content, wrong directory name
-    err(lambda: swpkg.verify_dir(lay.versions / "1.4.0", pub, BASE), "version")
-    assert swpkg.verify_dir(v, pub, BASE)["version"] == "1.3.0"
+    shutil.copytree(v, lay.versions / "V4")                 # right content, wrong directory name
+    err(lambda: swpkg.verify_dir(lay.versions / "V4", pub, BASE), "version")
+    assert swpkg.verify_dir(v, pub, BASE)["version"] == "V3"
 
 
 def test_keys_and_versions():
     err(lambda: swpkg.load_public_key("not base64!"), "key")
     err(lambda: swpkg.load_public_key("AAAA"), "key")
-    assert swpkg.parse_version("1.10.0") == (1, 10, 0) and swpkg.parse_version("01.2.3") is None and swpkg.parse_version("1.2") is None
-    assert sorted(["1.10.0", "1.9.9", "builtin", "2.0.0"], key=swpkg.version_key) == ["builtin", "1.9.9", "1.10.0", "2.0.0"]
-    assert swpkg.init_version('x = 1\r\nDETECTOR_VERSION = "1.2.0"\r\n') == "1.2.0"
+    assert swpkg.version_key("V10") > swpkg.version_key("V9") > swpkg.version_key("V1") > swpkg.version_key("builtin")
+    assert sorted(["V10", "V9", "builtin", "1.2.1", "V2", None, "V1"], key=swpkg.version_key)[3:] == ["V1", "V2", "V9", "V10"]
+    assert swpkg.init_version('x = 1\r\nDETECTOR_VERSION = "V2"\r\n') == "V2"
     assert swpkg.builtin_version(DET) == swpkg.init_version((DET / "app" / "__init__.py").read_text())
+    assert swpkg.parse_version(swpkg.builtin_version(DET)) is not None      # the real DETECTOR_VERSION is a V<n> name
+
+
+@pytest.mark.parametrize("v", ["V1", "V2", "V10", "V99", "V9999"])
+def test_version_names_accepted(v):
+    assert swpkg.parse_version(v) == (int(v[1:]),) and swpkg.valid_target(v)
+    assert swpkg.Layout("/data").vdir(v).name == v
+
+
+@pytest.mark.parametrize("v", ["v1", "V0", "V01", "V1.2", "1.2.0", "V10000", "V", "1", "V-1", "V 1", " V1", "V1 ", "V1\n",
+                               "V\u0661", "VV1", "builtin2", "", None, 1, ["V1"]])
+def test_version_names_rejected(v):
+    assert swpkg.parse_version(v) is None and swpkg.version_key(v) == (-1,) and not swpkg.valid_target(v)
+    err(lambda: swpkg.Layout("/data").vdir(v), "version")
 
 
 def test_state_and_request_files(tmp_path):
     lay = swpkg.Layout(tmp_path)
     assert lay.read_state() == swpkg.default_state()
-    lay.write_state({"current": "../../etc", "previous": "1.2.0", "pending": 5, "failures": "x"})
+    lay.write_state({"current": "../../etc", "previous": "V2", "pending": 5, "failures": "x"})
     s = lay.read_state()
-    assert s["current"] == "builtin" and s["previous"] == "1.2.0" and s["pending"] is None and s["failures"] == []
+    assert s["current"] == "builtin" and s["previous"] == "V2" and s["pending"] is None and s["failures"] == []
+    lay.write_state({"current": "1.2.2", "previous": "1.2.1", "pending": "1.2.1"})        # legacy x.y.z names
+    s = lay.read_state()
+    assert s["current"] == "builtin" and s["previous"] is None and s["pending"] is None
+    err(lambda: lay.write_request("1.2.1"), "version")
     assert lay.take_request() is None
-    lay.write_request("1.3.0")
-    assert lay.read_request()["target"] == "1.3.0"
-    assert lay.take_request()["target"] == "1.3.0" and not lay.request_path.exists()
+    lay.write_request("V3")
+    assert lay.read_request()["target"] == "V3"
+    assert lay.take_request()["target"] == "V3" and not lay.request_path.exists()
     lay.request_path.write_text('{"target": "../x"}')
     assert lay.take_request() is None and not lay.request_path.exists()
     err(lambda: lay.write_request("nope"), "version")
@@ -206,8 +226,8 @@ def test_base_id_derived_and_line_ending_independent(tmp_path):
 def test_verify_dir_refuses_symlinks(tmp_path, keys):
     k, pub = keys
     lay = swpkg.Layout(tmp_path / "data")
-    lay.install_zip(make_pkg(tmp_path / "p.zip", k, "1.3.0"), pub, BASE)
-    v = lay.versions / "1.3.0"
+    lay.install_zip(make_pkg(tmp_path / "p.zip", k, "V3"), pub, BASE)
+    v = lay.versions / "V3"
     (v / "web" / "index.html").unlink()
     (v / "web" / "index.html").symlink_to(tmp_path / "p.zip")
     err(lambda: swpkg.verify_dir(v, pub, BASE), "hash")
@@ -231,3 +251,78 @@ def test_build_tool_packages_the_working_tree(tmp_path, keys):
     assert swpkg.inspect_zip(out, swpkg.load_public_key(pub_b64), compute_base(DET))["version"] == m["version"]
     with zipfile.ZipFile(out) as z:
         assert not [n for n in z.namelist() if n.startswith(("launcher/", "tests/"))]
+
+
+def test_installed_ignores_legacy_directories(tmp_path, keys):
+    k, pub = keys
+    lay = swpkg.Layout(tmp_path / "data")
+    for v in ("V9", "V10", "V2"):
+        lay.install_zip(make_pkg(tmp_path / f"{v}.zip", k, v), pub, BASE)
+    for legacy in ("1.2.1", "1.2.2", "v3", "V03"):
+        (lay.versions / legacy).mkdir()
+    assert lay.installed() == ["V10", "V9", "V2"]                                  # numeric order, legacy ignored
+    err(lambda: lay.remove("1.2.1"), "version")
+    assert (lay.versions / "1.2.1").is_dir()
+
+
+def _tool():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("build_detector_package", TOOL)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.skipif(not TOOL.exists(), reason="needs the repository (tools/)")
+def test_build_tool_branch_check_rules():
+    bc = _tool().branch_check
+    assert bc("V2", "V2") == ("ok", None)
+    level, msg = bc("V1", "V2")
+    assert level == "error" and "V2" in msg and "V1" in msg and "--allow-branch-mismatch" in msg
+    assert bc("V10", "V1")[0] == "error"
+    for branch in ("main", "feature/x", "v2", "V02", "release-V2", "1.2.0"):           # not a version branch: warn, build
+        level, msg = bc("V2", branch)
+        assert level == "warn" and branch in msg, branch
+    level, msg = bc("V2", None)                                                         # no git / detached HEAD
+    assert level == "warn" and "V2" in msg
+
+
+def _git(cwd, *args):
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args], cwd=cwd,
+                          capture_output=True, text=True, check=True)
+
+
+@pytest.mark.skipif(not TOOL.exists() or not (DET / "Dockerfile").exists(), reason="needs the repository (tools/)")
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
+def test_build_tool_refuses_other_version_branch(tmp_path, keys):
+    """A temp git repo with a detector tree saying V2: built on branch V2 (ok), refused on branch V3 unless
+    --allow-branch-mismatch, built with a warning on 'main'."""
+    from cryptography.hazmat.primitives import serialization as ser
+    mod = _tool()
+    k, _ = keys
+    repo = tmp_path / "repo"
+    det = repo / "detector"
+    for name in ("app", "web", "launcher"):
+        shutil.copytree(DET / name, det / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    for name in ("Dockerfile", "requirements.txt", "requirements-teach.txt"):
+        shutil.copy2(DET / name, det / name)
+    init = det / "app" / "__init__.py"
+    init.write_text(swpkg.INIT_VERSION_RE.sub('DETECTOR_VERSION = "V2"', init.read_text(encoding="utf-8")), encoding="utf-8")
+    keyfile = tmp_path / "k.pem"
+    keyfile.write_bytes(k.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption()))
+    _git(repo, "init", "-q", "-b", "V2")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "x")
+    assert mod.git_branch(det) == "V2"
+    args = ["--key", str(keyfile), "--detector", str(det), "--out", str(tmp_path / "dist")]
+    assert mod.main(args) == 0 and (tmp_path / "dist" / "yolo-cam-detector-V2.zip").is_file()
+    _git(repo, "checkout", "-q", "-b", "V3")
+    with pytest.raises(SystemExit) as e:
+        mod.main(args)
+    assert "refusing to build" in str(e.value.code) and "V3" in str(e.value.code)
+    assert mod.main(args + ["--allow-branch-mismatch"]) == 0
+    _git(repo, "checkout", "-q", "-b", "main")
+    assert mod.main(args) == 0
+    _git(repo, "checkout", "-q", "--detach")
+    assert mod.git_branch(det) is None and mod.main(args) == 0
+    assert mod.git_branch(tmp_path / "does-not-exist") is None                         # git cannot run there: never raises

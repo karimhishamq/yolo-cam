@@ -1,8 +1,9 @@
 """Launcher supervisor: runs ONE detector child process and switches / falls back between detector versions.
 
 States (persisted in /data/software/state.json, written only here):
-  current   the committed version ("builtin" = the code baked into the image under /app, or "x.y.z" installed in
-            /data/software/versions/x.y.z); started at boot
+  current   the committed version ("builtin" = the code baked into the image under /app, or a version name "V<n>" installed
+            in /data/software/versions/V<n>); started at boot. A state naming no valid V<n> version (e.g. a legacy
+            "x.y.z" name) falls back to the built-in version (swpkg.normalize_state).
   pending   a version being TRIED after a switch request; `current` stays the old version until the trial is committed
   previous  the version that ran before `current`
 

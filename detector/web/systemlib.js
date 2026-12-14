@@ -5,15 +5,18 @@
   else root.SystemLib = factory();
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
+  // Versions are named like the git branch they are built from: 'V' + 1..9999 (V1, V2 ... V10), no leading zeros.
+  // Returns the number, or null for anything else ('builtin', legacy 'x.y.z' names, junk).
   function parse(v) {
-    var m = /^(\d+)\.(\d+)\.(\d+)$/.exec(String(v || ''));
-    return m ? [+m[1], +m[2], +m[3]] : null;
+    var m = /^V([1-9][0-9]{0,3})$/.exec(typeof v === 'string' ? v : '');
+    return m ? +m[1] : null;
   }
-  // semver compare; unparsable versions sort lowest
+  // compare by the number (V10 > V9); unparsable versions sort lowest
   function cmp(a, b) {
-    var x = parse(a) || [-1, -1, -1], y = parse(b) || [-1, -1, -1];
-    for (var i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
-    return 0;
+    var x = parse(a), y = parse(b);
+    if (x === null) x = -1;
+    if (y === null) y = -1;
+    return x === y ? 0 : x < y ? -1 : 1;
   }
   function fmtDate(iso) { return iso ? String(iso).replace('T', ' ').slice(0, 16) : ''; }
   function isRunning(view, value) { return !!view && (value === view.running || (value !== 'builtin' && value === view.version)); }
@@ -107,6 +110,6 @@
     if (status === 0) return 'Cannot reach the detector.';
     return e ? String(e) : 'Switching failed (HTTP ' + status + ').';
   }
-  return { cmp: cmp, options: options, defaultChoice: defaultChoice, find: find, runningText: runningText, banner: banner, actionLabel: actionLabel,
+  return { parse: parse, cmp: cmp, options: options, defaultChoice: defaultChoice, find: find, runningText: runningText, banner: banner, actionLabel: actionLabel,
     confirmText: confirmText, failureText: failureText, switchState: switchState, applyError: applyError, fmtDate: fmtDate };
 });
