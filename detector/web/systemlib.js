@@ -33,11 +33,11 @@
     if (view.builtin_version) add('builtin', view.builtin_version, { builtin: true });
     (view.installed || []).forEach(function (i) {
       if (byVer[i.version] && byVer[i.version].builtin) return;
-      add(i.version, i.version, { installed: true, installable: !!i.installable, reason: i.reason, notes: i.notes });
+      add(i.version, i.version, { installed: true, installable: !!i.installable, reason: i.reason, notes: i.notes, failed: i.failed });
     });
     (view.available || []).forEach(function (a) {
       if (byVer[a.version] && byVer[a.version].builtin) return;
-      var e = add(a.version, a.version, { offered: true, notes: a.notes, published: a.published });
+      var e = add(a.version, a.version, { offered: true, notes: a.notes, published: a.published, failed: a.failed });
       if (e && !e.installed) { e.installable = !!a.installable; e.reason = a.reason || null; }
     });
     if (view.running && view.running !== 'builtin' && !byVer[view.running]) add(view.running, view.running, { installed: true });
@@ -48,6 +48,7 @@
       var tags = [];
       if (idx === 0 && list.length > 1) tags.push('newest');
       if (e.builtin) tags.push('built-in');
+      if (e.failed && !running) tags.push('failed to start here ' + fmtDate(e.failed.time));
       if (running) tags.push('running');
       else if (idx !== 0 && cmp(e.version, cur) < 0) tags.push('older');
       else if (idx !== 0 && cmp(e.version, cur) > 0) tags.push('newer');
@@ -55,7 +56,7 @@
       var disabled = running || !view.enabled || (!e.builtin && !e.installable);
       return { value: e.value, version: e.version, label: e.version + (tags.length ? ' — ' + tags.join(' · ') : '') + (disabled && !running && reason ? ' (' + reason + ')' : ''),
         disabled: disabled, reason: reason, notes: e.notes || '', published: fmtDate(e.published), builtin: e.builtin, running: running,
-        direction: cmp(e.version, cur) < 0 ? 'older' : cmp(e.version, cur) > 0 ? 'newer' : 'same', download: !e.builtin && !e.installed };
+        direction: cmp(e.version, cur) < 0 ? 'older' : cmp(e.version, cur) > 0 ? 'newer' : 'same', download: !e.builtin && !e.installed, failed: e.failed || null };
     });
   }
   // the option to preselect: the offered update, else the first selectable one, else the running one

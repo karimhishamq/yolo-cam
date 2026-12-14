@@ -146,14 +146,23 @@ class SoftwareManager:
             switching = {"target": req["target"], "since": req.get("requested"), "phase": "requested"}
         elif state.get("pending"):
             switching = {"target": state["pending"], "since": state.get("pending_since"), "phase": "starting"}
+        # versions that already failed to start here stay selectable (a deliberate retry) but are never offered as
+        # "Update available" again, also after the customer moved to another version
+        failed = {}
+        for f in state.get("failures") or []:
+            if isinstance(f, dict) and isinstance(f.get("version"), str):
+                failed[f["version"]] = {"time": f.get("time"), "reason": f.get("reason")}
         installed = self.installed()
+        for i in installed:
+            i["failed"] = failed.get(i["version"])
         have = {i["version"] for i in installed}
         available = []
         for o in self.offers:
             why = self._why_not(o["version"], o["requires_base"], o["package_bytes"] > self.max_bytes)
-            available.append({**o, "installed": o["version"] in have, "installable": why is None, "reason": why})
+            available.append({**o, "installed": o["version"] in have, "installable": why is None, "reason": why,
+                              "failed": failed.get(o["version"])})
         cur = _vkey(DETECTOR_VERSION)
-        newer = [a for a in available if a["installable"] and _vkey(a["version"]) > cur]
+        newer = [a for a in available if a["installable"] and not a["failed"] and _vkey(a["version"]) > cur]
         up = self.updater
         return {"enabled": self.enabled, "reason": self.reason, "version": DETECTOR_VERSION, "builtin_version": self.builtin_version,
                 "base": self.base, "running": self.running, "installed": installed, "available": available,

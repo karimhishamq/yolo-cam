@@ -133,6 +133,22 @@ def test_check_lists_versions_with_installability(client, fake, env, keys):
     assert v["switching"] is None and v["last_failure"] is None
 
 
+def test_failed_version_is_not_offered_again(client, fake, env, keys):
+    s, tmp = env
+    fake.add("9.0.0", pkg(tmp, keys[0], "9.0.0"))
+    fake.add("8.0.0", pkg(tmp, keys[0], "8.0.0"))
+    lay = layout(env)
+    st = lay.read_state()
+    st["failures"] = [{"version": "9.0.0", "reason": "exited with code 1 while starting", "time": "2026-12-14T11:56:17Z",
+                       "rolled_back_to": "builtin"}]
+    st["last_failure"] = None                               # e.g. the customer moved on to another version since
+    lay.write_state(st)
+    v = client.post("/api/detect/system/check").json()
+    av = {a["version"]: a for a in v["available"]}
+    assert av["9.0.0"]["failed"]["reason"].startswith("exited") and av["9.0.0"]["installable"]   # still selectable
+    assert av["8.0.0"]["failed"] is None and v["update_available"]["version"] == "8.0.0"         # never re-offered
+
+
 def test_apply_downloads_verifies_stages_and_requests_switch(client, fake, env, keys):
     s, tmp = env
     fake.add("9.0.0", pkg(tmp, keys[0], "9.0.0"))

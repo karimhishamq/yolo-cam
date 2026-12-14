@@ -58,6 +58,8 @@ test('default choice, banner, action label, confirm text', () => {
   assert.equal(S.banner(view({ switching: { target: '1.3.0' } })), null);
   assert.equal(S.banner(view({ update_available: null })), null);
   assert.equal(S.banner(view({ last_failure: { version: '1.3.0', reason: 'x' } })), null);       // the offered version just failed
+  { const o = S.options(view({ available: [{ version: '1.3.0', requires_base: 'b', installable: true, failed: { time: '2026-12-14T11:56:17Z', reason: 'x' } }] })).filter(x => x.version === '1.3.0')[0];
+    assert.ok(/failed to start here 2026-12-14 11:56/.test(o.label) && !o.disabled && o.failed); }
   assert.equal(S.actionLabel(S.find(o, '1.3.0')), 'Install selected version');
   assert.match(S.confirmText(v, S.find(o, '1.3.0')), /downloaded from the update server/);
   assert.doesNotMatch(S.confirmText(v, S.find(o, '1.0.3')), /downloaded/);
