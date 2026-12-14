@@ -158,7 +158,7 @@ def test_check_new_update_up_to_date_and_visibility(client):
     publish(client, package("m2-pen-mouse", onnx=b"v2"), key="pen-mouse", customers="custB", notes="B only")    # r2 B only
     publish(client, package("m-helmet", name="Helmets", onnx=b"h"), customers="custB")                         # helmets r1 B only
     a = check(client).json()
-    assert a["check_interval_s"] == 21600 and a["software"] is None and a["server_time"].endswith("Z")
+    assert a["check_interval_s"] == 21600 and a["software"] == {"current": "1.0.0", "base": None, "available": []} and a["server_time"].endswith("Z")
     assert [(m["key"], m["release"], m["kind"], m["installed_release"]) for m in a["models"]] == [("pen-mouse", 1, "new", None)]
     m = a["models"][0]
     assert m["name"] == "Pen+Mouse" and m["classes"] == ["pen", "mouse"] and m["package_sha256"] and m["package_bytes"] > 0

@@ -1,6 +1,8 @@
 # .\up.ps1            customer setup: detector only          -> http://localhost:<DETECT_PORT>/detect/
 # .\up.ps1 -Company   company setup: trainer + update server + a test detector (keys for the update server are
 #                     generated into .env on first run and kept; the test detector uses http://update-server:8900)
+# Detector software signing keys are NOT generated here: a person creates the private key once with
+# tools/gen_signing_key.py and keeps it; put the printed public key into .env as DETECTOR_SOFTWARE_PUBKEY.
 param([switch]$Company)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot

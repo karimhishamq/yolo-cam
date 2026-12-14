@@ -120,7 +120,7 @@ def test_check_reports_installed_and_lists_available(client, fake, env):
     v = r.json()
     assert v["enabled"] and v["last_error"] is None and v["last_check"] and v["check_interval_s"] == 3600
     assert [(a["key"], a["release"], a["kind"], a["notes"]) for a in v["available"]] == [("pen-mouse", 1, "new", "first")]
-    assert fake.checks[-1] == {"detector_version": DETECTOR_VERSION, "installed": []}
+    assert fake.checks[-1] == {"detector_version": DETECTOR_VERSION, "installed": [], "detector_base": None, "software_running": "builtin"}
 
 
 def test_apply_update_rollback_and_cleanup(client, fake, env):

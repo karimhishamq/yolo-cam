@@ -21,3 +21,17 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 .versions{background:#fff}.versions table{border-collapse:collapse}.versions td{padding:3px 10px 3px 0;vertical-align:top}
 .versions .cur{font-weight:700;color:#0a7a2f}
 .spin{display:inline-block;width:12px;height:12px;border:2px solid #c3d3ee;border-top-color:#2f7df6;border-radius:50%;animation:sp .8s linear infinite;vertical-align:-2px;margin-right:6px}@keyframes sp{to{transform:rotate(360deg)}}
+/* System updates tab (system.js) */
+#viewSystem{flex:1;overflow:auto}
+.sys{max-width:760px;margin:16px auto;padding:16px 20px;background:#fff;border:1px solid #d5d9df;border-radius:8px;display:flex;flex-direction:column;gap:10px}
+.sys h2{margin:0;font-size:17px}.sys .muted{color:#5b6572}.sys .small{font-size:12px;margin:0}.sys p{margin:0}
+.sysver{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 14px}.sysver .big{font-size:34px;font-weight:700;color:#1b4fb0;font-variant-numeric:tabular-nums}
+.sysbanner{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;padding:10px 12px;background:#eaf2ff;border:1px solid #b8d0f5;border-radius:6px}
+.sysbanner .notes,.sys .notes{flex-basis:100%;white-space:pre-wrap;font-size:13px}
+.sysfail{padding:10px 12px;background:#fde4e0;color:#8a1c0f;border-radius:6px}
+.sysinfo{padding:10px 12px;background:#fff6dc;color:#6b4b00;border-radius:6px}
+.sysok{padding:8px 12px;background:#def5e7;color:#0b5a2c;border-radius:6px}
+.sysrow,.syssrv{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}.sysrow select{min-width:280px}
+.sysprog{padding:12px;background:#eaf2ff;border-radius:6px}
+.sys .uerr{color:#8a1c0f}.sys button.pri{background:#2f7df6;border-color:#2f7df6;color:#fff}
+.tabs button.dot::after{content:"";display:inline-block;width:7px;height:7px;margin-left:6px;border-radius:50%;background:#2f7df6;vertical-align:2px}

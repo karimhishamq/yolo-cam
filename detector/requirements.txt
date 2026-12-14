@@ -6,3 +6,5 @@ uvicorn==0.34.0
 websockets==13.1
 python-multipart==0.0.20
 httpx==0.28.1
+# ed25519 verification of detector software packages (launcher/swpkg.py)
+cryptography==44.0.0

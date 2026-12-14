@@ -14,6 +14,11 @@ services:
     image: yolo-cam-detector:latest
     container_name: yolo-cam-detector
     restart: unless-stopped
+    # tini as PID 1: reaps orphaned processes and forwards SIGTERM to the launcher (python -m launcher), which supervises the
+    # detector process and switches software versions without restarting the container. 15 s: the launcher stops its child
+    # gracefully (up to 8 s) before it exits.
+    init: true
+    stop_grace_period: 15s
     read_only: true
     tmpfs: [/tmp]
     # 4g (was 2g): "Teach a new object" runs SAM2 (PyTorch + Ultralytics) in separate subprocesses next to detection
@@ -38,8 +43,14 @@ services:
       TEACH_THREADS: ${TEACH_THREADS:-}                      # torch threads for SAM2 (empty = all CPUs)
       SAM_IDLE_S: ${SAM_IDLE_S:-300}                         # free the SAM2 process after this many idle seconds
       TEACH_MAX_SUBMISSION_MB: ${TEACH_MAX_SUBMISSION_MB:-500}
+      # Detector SOFTWARE updates ("System updates" tab): the company's ed25519 PUBLIC key (base64, raw 32 bytes) from
+      # tools/gen_signing_key.py. Empty = software updates off (the tab only shows the version). Packages are verified
+      # against it before they are installed and again before every start.
+      DETECTOR_SOFTWARE_PUBKEY: ${DETECTOR_SOFTWARE_PUBKEY:-}
+      # A newly chosen version must answer /api/detect/health within this many seconds, else the launcher rolls back.
+      DETECTOR_SWITCH_TIMEOUT_S: ${DETECTOR_SWITCH_TIMEOUT_S:-60}
     volumes:
-      - detector-data:/data          # installed custom models + /data/teach (objects being taught; deleted once sent)
+      - detector-data:/data          # installed custom models, /data/teach (objects being taught; deleted once sent), /data/software (detector versions)
     ports:
       - "127.0.0.1:${DETECT_PORT:-18081}:8765"
     networks: [internal]
@@ -93,8 +104,11 @@ services:
       # Max size of one customer submission (taught object, POST /api/updates/submissions). Uploads are streamed to disk,
       # so the 256m memory limit is enough.
       UPDATE_MAX_SUBMISSION_MB: ${UPDATE_MAX_SUBMISSION_MB:-500}
+      # Optional: the company's detector-signing PUBLIC key; if set, detector software uploads with a bad signature are
+      # refused (detectors verify the signature themselves either way). The private key never comes here.
+      UPDATE_SOFTWARE_PUBKEY: ${UPDATE_SOFTWARE_PUBKEY:-}
     volumes:
-      - update-data:/data            # published releases, customer check-ins and received submissions (never shared)
+      - update-data:/data            # published model releases + detector versions, customer check-ins and received submissions (never shared)
     ports:
       - "127.0.0.1:${UPDATE_PORT:-18083}:8900"
     networks: [internal]

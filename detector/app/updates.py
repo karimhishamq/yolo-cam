@@ -15,9 +15,10 @@ the normal validated atomic install_model.install() -> only then remove the othe
 If anything fails, the installed release stays untouched. Switching versions needs the update server: packages are
 downloaded again (no local copies of old releases are kept).
 
-TODO(signing): verify the package signature (install_model.validate_package) before installing.
-TODO(software-updates): the check reply's "software" field (null for now) will offer detector software releases,
-applied by a separate updater component, not by this process.
+The same check also carries the detector SOFTWARE versions (reply field "software"); the request reports the detector's
+base id and running version. They are handed to app/software.py (System updates tab, applied through the launcher).
+
+TODO(signing): verify the model package signature (install_model.validate_package) before installing.
 """
 import asyncio
 import hashlib
@@ -69,8 +70,9 @@ def _clean_release(r, fields):
 
 class Updater:
     def __init__(self, url, client_key, registry, install, remove, check_s=21600, max_mb=300, min_manual_s=5.0,
-                 start_delay_s=3.0, transport=None):
-        """install(path, extra) / remove(model_id): async callables (the server runs them on its loader thread)."""
+                 start_delay_s=3.0, transport=None, software=None):
+        """install(path, extra) / remove(model_id): async callables (the server runs them on its loader thread).
+        software: app.software.SoftwareManager (report() is added to every check, ingest() gets the reply's "software")."""
         self.url = (url or "").strip().rstrip("/")
         self.enabled = bool(self.url)
         self.client_key = (client_key or "").strip()
@@ -87,6 +89,7 @@ class Updater:
         self.release_lists = {}           # key -> {"latest", "releases": [...]} for installed keys
         self.customer = None
         self.applying = None              # {"key", "release"} while an apply runs
+        self.software = software
         self._check_lock = asyncio.Lock()
         self._apply_lock = asyncio.Lock()
         self.config_error = None
@@ -134,7 +137,8 @@ class Updater:
             try:
                 async with self._client() as c:
                     r = await c.post(self.url + "/api/updates/check",
-                                     json={"detector_version": DETECTOR_VERSION, "installed": self.installed_report()})
+                                     json={"detector_version": DETECTOR_VERSION, "installed": self.installed_report(),
+                                           **(self.software.report() if self.software else {})})
                 if r.status_code != 200:
                     raise UpdateError(502, self._http_error(r))
                 body = r.json()
@@ -149,6 +153,8 @@ class Updater:
                 si = body.get("check_interval_s")
                 self.server_interval = si if _int(si) else None
                 self.available, self.release_lists, self.customer = offers, lists, body.get("customer")
+                if self.software:
+                    self.software.ingest(body.get("software"))
                 self.last_check, self.last_error = now_iso(), None
                 return True
             except UpdateError as e:

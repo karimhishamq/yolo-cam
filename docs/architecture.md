@@ -46,6 +46,9 @@ then deletes it on the update server -> the company trains by hand -> Publish ->
 | DELETE `/api/detect/models/{id}` | **temporary**, same flag. `custom:<id>` or `<id>`; 400 for built-in COCO models; 404 unknown. |
 | GET `/api/detect/updates` | `{enabled, detector_version, last_check, last_error, check_interval_s, applying, available:[offer...], models:[{key, model_id, name, installed_release, rollback_from, latest, releases:[{release, version, published, notes, package_bytes, package_sha256, installed}]}]}`. `enabled=false` (and empty lists) when `UPDATE_SERVER_URL` is empty. |
 | POST `/api/detect/updates/check` | check now; 429 if the last check was < 5 s ago; 404 when updates are off. |
+| GET `/api/detect/system` | detector software (System updates tab): `{enabled, reason, version, builtin_version, base, running:"builtin"\|"x.y.z", installed:[{version, requires_base, created, notes, installable, reason}], available:[{version, requires_base, notes, published, package_sha256, package_bytes, installed, installable, reason}], update_available, last_failure:{version, reason, time, rolled_back_to}\|null, previous, switching:{target, since, phase:"requested"\|"starting"}\|null, applying, server, last_check, check_error, switch_timeout_s}` |
+| POST `/api/detect/system/check` | check the update server now (the same check as model updates); 404 without `UPDATE_SERVER_URL` |
+| POST `/api/detect/system/apply` | `{"version": "x.y.z"\|"builtin"}` -> download (if not installed) + verify + stage, then a switch request to the launcher; **202** `{switching_to, request, system}`. 409 teaching job running / switch in progress / already running / other base / updates off; 404 not offered; 422 bad version, checksum or signature; 502 server unreachable; 503 no update server for a download |
 | POST `/api/detect/updates/{key}/apply` | optional JSON `{"release": N}` (default: latest offered; an older release = rollback). 201 `{installed, updates}`; 404 not offered / unpublished; 409 already installed or another apply running; 422 checksum mismatch or package invalid; 502 update server unreachable. Not gated by `DETECTOR_ALLOW_IMPORT`. |
 
 `/api/detect/models` entries of update-installed models also carry `source:"update"`, `key`, `release`, `rollback_from`.
@@ -62,9 +65,13 @@ All POST/DELETE endpoints and the WebSocket refuse cross-site requests (`Origin`
 - Env: `DETECTOR_DATA`, `FAST_MODEL`, `ACCURATE_MODEL`, `DETECTOR_THREADS` (default: CPU count), `CUSTOM_MODEL_CACHE`,
   `DETECTOR_ALLOW_IMPORT` (default 1), `DETECTOR_MAX_IMPORT_MB` (default 200), `UPDATE_SERVER_URL` (empty = updates off),
   `UPDATE_CLIENT_KEY`, `UPDATE_CHECK_S` (default 21600; the server's `check_interval_s` overrides it; floor 10 s),
-  `UPDATE_MAX_MB` (default 300). `DETECTOR_VERSION` (code constant in `app/__init__.py`, now "1.1.0") is reported on every check.
+  `UPDATE_MAX_MB` (default 300). `DETECTOR_VERSION` (code constant in `app/__init__.py`, now "1.2.0") is reported on every check and is the version of packages built from the tree.
 - Update client: `app/updates.py` (background task in the server lifespan: first check ~3 s after startup, then every
-  interval, retry within 5 min after a failure; never crashes the app, errors are kept in `last_error`).
+  interval, retry within 5 min after a failure; never crashes the app, errors are kept in `last_error`). The same check
+  carries `detector_base` + `software_running` and feeds the reply's `software` list to `app/software.py`.
+- Software updates env: `DETECTOR_SOFTWARE_PUBKEY` (empty = off), `DETECTOR_SWITCH_TIMEOUT_S` (60), `DETECTOR_SWITCH_GRACE_S`
+  (10), `DETECTOR_STOP_TIMEOUT_S` (8), `DETECTOR_SOFTWARE_KEEP` (5), `DETECTOR_SOFTWARE_MAX_MB` (50); set by the launcher for
+  its child: `DETECTOR_LAUNCHER=1`, `DETECTOR_RUNNING`, `DETECTOR_BUILTIN_VERSION`, `DETECTOR_BASE`, `DETECTOR_WEB`.
 
 ### Teach a new object (`detector/app/teach/`, UI tab "Teach a new object")
 Ported from the trainer (same store layout, frame selection, SAM2 seed + propagation, review). Steps: Objects -> Record
@@ -151,8 +158,12 @@ TODO(privacy): consent notice before Send (not implemented; owner decision).
 | GET `/api/updates/releases` | publisher | `{keys:[{key, latest, releases:[newest first]}], customers:[configured ids]}` |
 | DELETE `/api/updates/releases/{key}/{release}` | publisher | unpublish (delete). Installed copies on detectors stay. |
 | GET `/api/updates/clients` | publisher | `{clients:[{customer, last_seen, detector_version, installed:[{key, release, model_id, version}], ip, checks, configured}]}` |
-| POST `/api/updates/check` | client | JSON `{detector_version, installed:[{key, release, model_id?, version?}]}` (POST: the list can be long). Records the check-in. Reply `{customer, server_time, check_interval_s, models:[offer], releases:[{key, installed_release, latest, releases:[...]}], software:null}` |
+| POST `/api/updates/check` | client | JSON `{detector_version, installed:[{key, release, model_id?, version?}]}` (POST: the list can be long). Records the check-in. Also `detector_base`, `software_running`. Reply `{customer, server_time, check_interval_s, models:[offer], releases:[{key, installed_release, latest, releases:[...]}], software:{current, base, available:[{version, requires_base, notes, published, package_sha256, package_bytes}]}}` (all detector versions visible to the customer; the detector decides what its base can run) |
 | GET `/api/updates/releases/{key}/{release}/package` | client | the zip of any release visible to this customer (latest or older); 404 otherwise. Header `X-Package-Sha256`. |
+| POST `/api/updates/software` | publisher | detector software package: raw zip body (`Content-Type: application/zip`, Content-Length, <= `UPDATE_MAX_SOFTWARE_MB` 50), query `notes`, `customers` (comma list; empty = all). Structural check (same rules as the detector, below); signature verified only if `UPDATE_SOFTWARE_PUBKEY` is set. Stored at `software/<version>/{package.zip, release.json}`. 201 release + `warnings`; 409 version already published; 422 invalid. |
+| GET `/api/updates/software` | publisher | `{versions:[release.json newest first], customers, signature_check}` |
+| DELETE `/api/updates/software/{version}` | publisher | unpublish (installed copies on detectors stay) |
+| GET `/api/updates/software/{version}/package` | client | the zip of a version visible to this customer (any, older too); 404 otherwise. Header `X-Package-Sha256`. |
 | POST `/api/updates/submissions` | client | taught object from a detector: raw zip body, `Content-Type: application/zip`, Content-Length required, <= `UPDATE_MAX_SUBMISSION_MB` (500). Validated (format below), stored atomically at `submissions/<customer>/<id>/{submission.zip, meta.json}`. 201 `{submission_id, sha256, bytes, received, customer}`. 409 duplicate id (same customer: with the stored `sha256`, so a detector can confirm a lost reply; another customer: without). 411/413/415/422 (`invalid submission: ...`). |
 | GET `/api/updates/submissions` | publisher | `{submissions:[meta...]}` (customer, submission_id, object, counts, sha256, bytes, received, detector_version, fetched, downloads) |
 | GET `/api/updates/submissions/{customer}/{id}/package` | publisher | the zip, header `X-Submission-Sha256`; records `fetched` / `downloads` |
@@ -192,8 +203,7 @@ TODO(privacy): consent notice before Send (not implemented; owner decision).
 - **TODO(signing)**: sign packages at publish time and verify the signature on the detector against a pinned public key
   before extracting (`detector/app/install_model.validate_package`, `update-server/app/package.py`). Until then integrity =
   TLS (later) + the sha256 the server announces.
-- **TODO(software-updates)**: the check reply has `software: null`; detector software releases (bug fixes, new versions)
-  will be offered there and applied by a separate updater component, not by the detector process.
+- Detector software packages are signed (ed25519, company key held by a person, see "Detector software updates").
 - Later (not designed yet): per-customer licensing/protection, collecting hard cases from customers.
 
 
@@ -243,9 +253,56 @@ frame), `val` is optional. The submission id is a lowercase uuid chosen by the d
 client key, never from the zip. All three modules validate the same rules (detector builds, update server checks on
 upload, trainer checks again before import).
 
+## Detector software updates (launcher + signed code packages)
+Owner decisions: a version is a small **code package** (the detector's `app/` and `web/` only; no libraries, no models), all
+versions live on the update server, **no helper container and no Docker socket**: the detector downloads into its own volume
+and its in-container supervisor (the **launcher**) restarts the detector process on it, with automatic fallback.
+
+```
+container (read-only rootfs, uid 10001, init: true)
+  python -m launcher                     /app/launcher (image; never updated; writes /data/software/state.json)
+    `- child: uvicorn app.server:app      --app-dir /app (built-in) or /data/software/versions/<x.y.z> ; 0.0.0.0:8765
+         app/software.py  -- request.json -->  launcher   (switch request; the launcher stops/starts the child)
+```
+- Package (schema_version 1), built by `tools/build_detector_package.py`: zip with exactly `manifest.json`, `signature` and
+  files under `app/` and `web/` (path regex `^(app|web)(/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}){1,8}$`; no directory entries,
+  symlinks, absolute paths, `..`, duplicates, encryption; <= 5000 files, <= 50 MB uncompressed).
+  `manifest.json` = `{schema_version:1, kind:"detector", version:"x.y.z", requires_base, created, notes, files:{"app/server.py":"<sha256>", ...}}`
+  (every file, exact). `signature` = base64 ed25519 signature over the exact bytes of manifest.json.
+  Verification (`detector/launcher/swpkg.py`): signature with `DETECTOR_SOFTWARE_PUBKEY` first (nothing in the manifest is
+  trusted before), manifest schema, file set == manifest set, every SHA-256, `app/server.py` + `app/__init__.py` present
+  and its `DETECTOR_VERSION` (parsed, never executed) == manifest version, `requires_base` == the image's base.
+- Base id `DETECTOR_BASE` (`launcher/base.py`): `py<python>-ort<onnxruntime>-ul<ultralytics>-<sha256[:10] over Dockerfile,
+  requirements.txt, requirements-teach.txt, launcher/*.py, LAUNCHER_API>`, line endings normalised. Computed at image build
+  (`/app/launcher/BASE`) and by the package builder from the same files, so it never has to be bumped by hand: any change to
+  those files = new base = "needs a new detector installation" for packages built afterwards. (`torch` is unpinned in
+  requirements-teach.txt, so two builds of one base can differ in torch; pin it if that matters.)
+- Detector volume: `/data/software/state.json` (launcher only: `current`, `previous`, `pending`, `pending_since`,
+  `builtin_version`, `last_failure`, `failures[20]`, `history[50]`), `request.json` (app -> launcher), `versions/<x.y.z>/{app,
+  web, manifest.json, signature}`, staging `versions/.tmp-*`, downloads `downloads/.tmp-*.zip`. Installed versions are kept
+  up to `DETECTOR_SOFTWARE_KEEP` (5); older ones are pruned, never the running/current/previous/pending one.
+- Switch: `POST /api/detect/system/apply` -> (download, sha256 vs the offer, full verification, extract to staging, verify
+  again, rename into place) -> prune -> write `request.json` -> 202. The launcher (polls every 1 s) re-verifies the target,
+  stops the child (SIGTERM; SIGKILL after `DETECTOR_STOP_TIMEOUT_S`), sets `pending`, starts the target and watches it:
+  healthy (`/api/detect/health` 200) and still healthy `DETECTOR_SWITCH_GRACE_S` (10 s) later -> commit (`previous =
+  current`, `current = pending`, `last_failure` cleared); exits or not healthy within `DETECTOR_SWITCH_TIMEOUT_S` (60 s) ->
+  kill, `last_failure = {version, reason, time, rolled_back_to}`, start `current` again. The page polls health + system
+  and reloads (new web files).
+- Fallbacks: crash loop of the committed version (3 exits within 120 s) -> built-in; an installed version that fails
+  re-verification at start (tampered volume, other base) -> built-in; container restarted during a trial -> the trial
+  counts as failed; a new image (built-in version changed) starts on its built-in version. Without a public key the launcher
+  only runs the built-in version.
+- The child gets `--app-dir <version root>`, cwd = version root (teaching subprocesses `python -m app.teach.*` therefore run
+  the same version), `DETECTOR_WEB=<root>/web`, `PYTHONPATH=/app` (for `import launcher`), `PYTHONDONTWRITEBYTECODE=1` (no
+  `.pyc` next to verified code; a `__pycache__` would fail re-verification). Everything written goes to `/data` or `/tmp`.
+- **Data compatibility**: versions share `/data`. A version must keep the data readable for older versions (additive
+  changes only) so that "go back" is always safe; otherwise it is not a code-only release.
+- Company tooling: `tools/gen_signing_key.py` (once; private key file 0600, prints the public key), `tools/build_detector_package.py`,
+  `tools/publish_detector.py`. The private key stays with a person; the update server never sees it (it optionally verifies
+  with the public key, `UPDATE_SOFTWARE_PUBKEY`).
+
 ## Not yet (planned, not designed against)
-- Detector **software** updates through the same channel (`software` in the check reply; separate updater component).
-- Signed packages (TODO markers in `detector/app/install_model.py`, `update-server/app/package.py`).
+- Signed model packages (TODO markers in `detector/app/install_model.py`, `update-server/app/package.py`).
 - HTTPS deployment of the update server; per-customer licensing; collecting hard cases from customers.
 - Consent / privacy notice before a customer sends a taught object (TODO in the detector's Send step).
 - Licensing: the customer detector image now contains Ultralytics (AGPL-3.0) + PyTorch for SAM2 teaching - review before

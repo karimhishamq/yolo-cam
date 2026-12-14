@@ -10,3 +10,8 @@ node_modules/
 .idea/
 Thumbs.db
 .DS_Store
+# detector software signing: private keys (tools/gen_signing_key.py) and built packages (tools/build_detector_package.py)
+*.key
+*.pem
+*signing*.key*
+dist/

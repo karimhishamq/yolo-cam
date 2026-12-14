@@ -15,6 +15,12 @@ Remote model updates (app.updates; only when UPDATE_SERVER_URL is set, NOT gated
   GET  /api/detect/updates                  {enabled, last_check, last_error, available:[offers], models:[per key: releases]}
   POST /api/detect/updates/check            check now (rate-limited)
   POST /api/detect/updates/{key}/apply      optional JSON {"release": N} (default: latest offered; older = rollback)
+Detector software updates (app.software + the launcher; "System updates" tab):
+  GET  /api/detect/system                   {version, builtin_version, base, running, installed, available, update_available,
+                                             last_failure, switching, enabled, reason, ...}
+  POST /api/detect/system/check             check the update server now (same check as model updates)
+  POST /api/detect/system/apply             {"version": "x.y.z"|"builtin"} -> 202; download + verify + stage, then the launcher
+                                            restarts the detector on it (409 while a teaching job runs / a switch is running)
 Teach a new object (app.teach; needs UPDATE_SERVER_URL + UPDATE_CLIENT_KEY, switch off with DETECTOR_TEACH=0):
   /api/detect/teach/*   record -> select -> outline (SAM2) -> review -> send to the company (see app/teach/api.py).
   SAM2 (torch/ultralytics) runs ONLY in teaching subprocesses; this process and its inference pool never import torch.
@@ -39,6 +45,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .coco import COCO_NAMES
 from . import DETECTOR_VERSION, install_model
+from .software import SoftwareManager, SoftwareUpdateError
 from .updates import UpdateError, Updater
 from .package import ID_RE, PackageError
 from .registry import PREFIX, ModelCache, Registry, is_custom_selector, public
@@ -74,6 +81,14 @@ class Settings:
     teach_threads: int = 0                # TEACH_THREADS: torch threads of teaching jobs (0 = CPUs available)
     sam_idle_s: float = 300.0             # SAM_IDLE_S: release the interactive SAM worker after this idle time
     teach_max_submission_mb: int = 500    # TEACH_MAX_SUBMISSION_MB
+    software_pubkey: str = ""             # DETECTOR_SOFTWARE_PUBKEY: company ed25519 public key (base64); empty = software updates off
+    software_base: str | None = None      # DETECTOR_BASE (set by the launcher / baked into the image)
+    software_running: str = "builtin"     # DETECTOR_RUNNING: "builtin" or the installed version the launcher started
+    software_launcher: bool = False       # DETECTOR_LAUNCHER=1: started by `python -m launcher` (needed to switch versions)
+    software_builtin_version: str | None = None   # DETECTOR_BUILTIN_VERSION (the image's own version)
+    software_keep: int = 5                # DETECTOR_SOFTWARE_KEEP: installed versions kept in /data/software/versions
+    software_max_mb: int = 50             # DETECTOR_SOFTWARE_MAX_MB: largest software package download
+    software_switch_timeout_s: float = 60.0   # DETECTOR_SWITCH_TIMEOUT_S (shown in the UI; enforced by the launcher)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -89,13 +104,23 @@ class Settings:
                    update_check_s=int(e.get("UPDATE_CHECK_S") or 21600), update_max_mb=int(e.get("UPDATE_MAX_MB") or 300),
                    teach=e.get("DETECTOR_TEACH", "1").strip().lower() not in ("0", "false", "no", "off"),
                    weights=Path(e.get("WEIGHTS_DIR") or "/weights"), teach_threads=int(e.get("TEACH_THREADS") or 0),
-                   sam_idle_s=float(e.get("SAM_IDLE_S") or 300), teach_max_submission_mb=int(e.get("TEACH_MAX_SUBMISSION_MB") or 500))
+                   sam_idle_s=float(e.get("SAM_IDLE_S") or 300), teach_max_submission_mb=int(e.get("TEACH_MAX_SUBMISSION_MB") or 500),
+                   software_pubkey=(e.get("DETECTOR_SOFTWARE_PUBKEY") or "").strip(), software_base=_image_base(),
+                   software_running=(e.get("DETECTOR_RUNNING") or "builtin").strip(), software_launcher=e.get("DETECTOR_LAUNCHER") == "1",
+                   software_builtin_version=(e.get("DETECTOR_BUILTIN_VERSION") or "").strip() or None,
+                   software_keep=int(e.get("DETECTOR_SOFTWARE_KEEP") or 5), software_max_mb=int(e.get("DETECTOR_SOFTWARE_MAX_MB") or 50),
+                   software_switch_timeout_s=float(e.get("DETECTOR_SWITCH_TIMEOUT_S") or 60))
 
     def teach_config(self):
         from .teach.config import TeachConfig, threads_from
         return TeachConfig(data=self.data / "teach", weights=self.weights, threads=threads_from(self.teach_threads or None),
                            sam_idle_s=self.sam_idle_s, update_url=self.update_url.strip().rstrip("/"), client_key=self.update_key,
                            max_submission_mb=self.teach_max_submission_mb, enabled=self.teach)
+
+
+def _image_base():
+    from .software import image_base
+    return image_base()
 
 
 def _default_loader(path, names, threads):
@@ -222,9 +247,13 @@ def create_app(settings: Settings | None = None, loader=None, update_transport=N
     async def _update_remove(mid):
         await asyncio.get_running_loop().run_in_executor(loader_pool, lambda: install_model.remove(mid, root=registry.root))
 
+    software = SoftwareManager(s.data, None, pubkey_b64=s.software_pubkey, base=s.software_base, running=s.software_running,
+                               launcher=s.software_launcher, builtin_version=s.software_builtin_version, keep=s.software_keep,
+                               max_mb=s.software_max_mb, switch_timeout_s=s.software_switch_timeout_s)
     updater = Updater(s.update_url, s.update_key, registry, _update_install, _update_remove, check_s=s.update_check_s,
                       max_mb=s.update_max_mb, min_manual_s=s.update_min_manual_s, start_delay_s=s.update_start_delay_s,
-                      transport=update_transport)
+                      transport=update_transport, software=software)
+    software.updater = updater
 
     @asynccontextmanager
     async def lifespan(app):
@@ -237,6 +266,8 @@ def create_app(settings: Settings | None = None, loader=None, update_transport=N
         upd_task = asyncio.create_task(updater.run()) if updater.enabled else None
         if updater.enabled:
             log.info("remote model updates: %s (detector %s)", updater.url, DETECTOR_VERSION)
+        log.info("detector %s running %s (built-in %s, base %s); software updates %s", DETECTOR_VERSION, software.running,
+                 software.builtin_version or "?", software.base or "-", "on" if software.enabled else "off: " + software.reason)
         yield
         if upd_task:
             upd_task.cancel()
@@ -247,7 +278,7 @@ def create_app(settings: Settings | None = None, loader=None, update_transport=N
 
     app = FastAPI(title="yolo-cam detector", lifespan=lifespan, docs_url="/api/detect/docs", openapi_url="/api/detect/openapi.json")
     app.state.settings, app.state.registry, app.state.cache, app.state.builtin = s, registry, cache, builtin
-    app.state.updater = updater
+    app.state.updater, app.state.software = updater, software
 
     # ---- Teach a new object: own store/jobs/SAM worker; heavy work only in subprocesses (never in `pool` above) ----
     from .teach import api as teach_api
@@ -288,7 +319,7 @@ def create_app(settings: Settings | None = None, loader=None, update_transport=N
     def info():
         lst = registry.list()
         return JSONResponse({"service": "yolo-cam-detector", "api": API_VERSION, "ready": ready(), "threads": s.threads,
-                             "builtin": sorted(builtin), "allow_import": s.allow_import, "version": DETECTOR_VERSION, "updates": updater.enabled,
+                             "builtin": sorted(builtin), "allow_import": s.allow_import, "version": DETECTOR_VERSION, "running": software.running, "updates": updater.enabled,
                              "teach": tcfg.can_send(), "custom_models": len(lst), "default_custom": public(lst[0])["id"] if lst else None},
                             headers={"Cache-Control": "no-store"})
 
@@ -418,6 +449,43 @@ def create_app(settings: Settings | None = None, loader=None, update_transport=N
             return err(422, f"the package failed validation and was not installed: {e}")
         e = registry.get(m["id"])
         return JSONResponse({"installed": public(e) if e else {"id": PREFIX + m["id"]}, "updates": updater.view()}, status_code=201)
+
+    # ---- detector software updates ("System updates" tab; the launcher does the actual switch) ----
+    @app.get("/api/detect/system")
+    def system():
+        return JSONResponse(software.view(), headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/detect/system/check")
+    async def system_check(request: Request):
+        if not same_origin(request.headers):
+            return err(403, "cross-site request refused")
+        if not updater.enabled:
+            return err(404, "no update server is configured on this detector (UPDATE_SERVER_URL)")
+        try:
+            await updater.check_now()
+        except UpdateError as e:
+            return err(e.status, e.msg)
+        return JSONResponse(software.view(), headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/detect/system/apply")
+    async def system_apply(request: Request):
+        if not same_origin(request.headers):
+            return err(403, "cross-site request refused")
+        try:
+            body = json.loads(await request.body() or b"null")
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return err(400, "body must be JSON like {\"version\": \"1.2.0\"}")
+        job = tjobs.active_id()
+        if job:
+            return err(409, "a teaching job is running (frame selection or outlining) - wait for it to finish or cancel it, "
+                            "then switch the version")
+        try:
+            out = await software.apply(body.get("version"))
+        except SoftwareUpdateError as e:
+            return err(e.status, e.msg)
+        return JSONResponse({**out, "system": software.view()}, status_code=202)
 
     @app.websocket("/api/detect/ws")
     async def ws_detect(ws: WebSocket):

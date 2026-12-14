@@ -52,6 +52,8 @@ RUN pip install -r /tmp/requirements.txt
 WORKDIR /app
 COPY app/ /app/app/
 COPY web/ /app/web/
+# the launcher (container entry point, supervises the detector and switches software versions); never part of a package
+COPY launcher/ /app/launcher/
 
 # --- test stage (pytest only here; no torch: the teaching tests use fake SAM / job workers) ---
 FROM base AS test
@@ -73,11 +75,21 @@ COPY --from=sam-weights /weights /weights
 COPY --from=export /w/fast.onnx /w/accurate.onnx /models/
 # read-only rootfs: Ultralytics / matplotlib need writable config dirs (tmpfs /tmp); weights load by absolute path, offline
 ENV WEIGHTS_DIR=/weights YOLO_CONFIG_DIR=/tmp/Ultralytics MPLCONFIGDIR=/tmp/matplotlib YOLO_OFFLINE=1
-# /data = this detector's own volume: installed custom models (/data/models) + teaching data (/data/teach)
-RUN useradd -r -u 10001 app && mkdir -p /data/models /data/teach && chown -R 10001:10001 /data
+# DETECTOR_BASE: id of everything a software package does not carry (Python, libraries, system packages, launcher),
+# derived from this Dockerfile, the requirements files and launcher/*.py (see launcher/base.py). A software package runs
+# only on an image with the same base; tools/build_detector_package.py computes the same id from the working tree.
+COPY Dockerfile requirements.txt requirements-teach.txt /tmp/basesrc/
+RUN python -m launcher.base /tmp/basesrc /app/launcher > /app/launcher/BASE && echo "DETECTOR_BASE $(cat /app/launcher/BASE)" \
+    && rm -rf /tmp/basesrc
+# /data = this detector's own volume: installed custom models (/data/models), teaching data (/data/teach), detector
+# software versions + launcher state (/data/software)
+RUN useradd -r -u 10001 app && mkdir -p /data/models /data/teach /data/software && chown -R 10001:10001 /data
 USER app
 EXPOSE 8765
 HEALTHCHECK --interval=10s --timeout=3s --start-period=30s --retries=5 \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/api/detect/health', timeout=2)"
-# --ws-max-size: same 8 MiB frame cap as before; no access log (healthchecks would flood it)
-CMD ["python", "-m", "uvicorn", "app.server:app", "--host", "0.0.0.0", "--port", "8765", "--ws-max-size", "8388608", "--no-access-log", "--no-server-header"]
+# The launcher runs `uvicorn app.server:app --host 0.0.0.0 --port 8765 --ws-max-size 8388608 --no-access-log
+# --no-server-header` as its child (built-in /app or an installed version from /data/software/versions), forwards
+# SIGTERM to it and rolls back versions that do not become healthy. Without it: python -m uvicorn ... as before.
+ENV DETECTOR_PORT=8765
+CMD ["python", "-m", "launcher"]

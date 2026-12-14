@@ -241,7 +241,7 @@ $('removeBtn').onclick = async () => {
   } catch (e) { toast('Remove failed: cannot reach the detector.', 9000, true); }
 };
 // ---- remote model updates (only when the detector runs with UPDATE_SERVER_URL; otherwise nothing is shown) ----
-let teachOpen = false, upd = null, updT = 0, applying = null, updErr = {}, showVersions = false;
+let otherOpen = false, upd = null, updT = 0, applying = null, updErr = {}, showVersions = false;
 function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
 function renderUpdates() {
   const box = $('updates'), items = DetectLib.updateItems(upd);
@@ -257,10 +257,10 @@ function renderUpdates() {
     if (updErr[it.key]) row.append(el('span', 'uerr', updErr[it.key]));
     box.append(row);
   }
-  box.hidden = !items.length || teachOpen;
+  box.hidden = !items.length || otherOpen;
   const ms = (upd && upd.enabled && upd.models) || [];
   $('versionsBtn').hidden = !ms.length;
-  const vb = $('versions'); vb.textContent = ''; vb.hidden = !showVersions || !ms.length || teachOpen;
+  const vb = $('versions'); vb.textContent = ''; vb.hidden = !showVersions || !ms.length || otherOpen;
   if (vb.hidden) return;
   for (const m of ms) {
     vb.append(el('b', null, (m.name || m.key) + ' - installed: release ' + m.installed_release + (m.rollback_from ? ' (switched back from release ' + m.rollback_from + ')' : '')));
@@ -328,20 +328,27 @@ modelsLoop();
 updatesLoop();
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { refreshModels(); refreshUpdates(); } });
 
-// ---- sections: Detect / Teach a new object ----
+// ---- sections: Detect / Teach a new object / System updates ----
 // Only one camera stream at a time: opening Teach stops detection (and its camera); teach.js opens its own stream.
-function showSection(teach) {
-  teachOpen = teach;
+// System updates (system.js) stops nothing; switching the detector version there restarts the detector.
+const HASH = { detect: '', teach: '#teach', updates: '#updates' };
+function sectionOf(hash) { return hash === '#teach' ? 'teach' : hash === '#updates' ? 'updates' : 'detect'; }
+function showSection(name) {
+  const teach = name === 'teach';
+  otherOpen = name !== 'detect';
   if (teach && running) { stop(); toast('Live detection is paused while you teach a new object.'); }
-  $('tabDetect').setAttribute('aria-selected', String(!teach)); $('tabTeach').setAttribute('aria-selected', String(teach));
-  ['detectBar', 'viewDetect'].forEach(id => { $(id).hidden = teach; });
+  $('tabDetect').setAttribute('aria-selected', String(name === 'detect')); $('tabTeach').setAttribute('aria-selected', String(teach));
+  $('tabSystem').setAttribute('aria-selected', String(name === 'updates'));
+  ['detectBar', 'viewDetect'].forEach(id => { $(id).hidden = name !== 'detect'; });
   renderUpdates();
-  $('viewTeach').hidden = !teach;
-  if ((location.hash === '#teach') !== teach) history.replaceState(null, '', teach ? '#teach' : location.pathname + location.search);
+  $('viewTeach').hidden = !teach; $('viewSystem').hidden = name !== 'updates';
+  if (location.hash !== HASH[name]) history.replaceState(null, '', HASH[name] || location.pathname + location.search);
   window.dispatchEvent(new CustomEvent('yc:teach', { detail: { open: teach } }));
+  window.dispatchEvent(new CustomEvent('yc:system', { detail: { open: name === 'updates' } }));
 }
-$('tabDetect').onclick = () => showSection(false);
-$('tabTeach').onclick = () => showSection(true);
-window.addEventListener('hashchange', () => showSection(location.hash === '#teach'));
-document.addEventListener('DOMContentLoaded', () => { if (location.hash === '#teach') showSection(true); });   // after teach.js is loaded
+$('tabDetect').onclick = () => showSection('detect');
+$('tabTeach').onclick = () => showSection('teach');
+$('tabSystem').onclick = () => showSection('updates');
+window.addEventListener('hashchange', () => showSection(sectionOf(location.hash)));
+document.addEventListener('DOMContentLoaded', () => { if (sectionOf(location.hash) !== 'detect') showSection(sectionOf(location.hash)); });   // after teach.js / system.js are loaded
 })();

@@ -22,11 +22,18 @@ Routes of an unconfigured role answer 503 (health keeps working). Keys must be >
   GET    /api/updates/submissions                    publisher  list of received submissions (meta.json of each)
   GET    /api/updates/submissions/{customer}/{id}/package  publisher  the zip (X-Submission-Sha256); marks it fetched
   DELETE /api/updates/submissions/{customer}/{id}    publisher  delete (the trainer does this after importing it)
+  POST   /api/updates/software                       publisher  raw zip (application/zip) = signed detector software package;
+                                                                query notes?, customers? (comma list; empty = all) -> release
+  GET    /api/updates/software                       publisher  all published detector versions (newest first)
+  DELETE /api/updates/software/{version}             publisher  unpublish
+  GET    /api/updates/software/{version}/package     client     the zip of a visible version (any, older too; 404 otherwise)
   GET    /api/updates/health
 Run: python -m uvicorn app.server:app --host 0.0.0.0 --port 8900
 
-TODO(software-updates): offer detector SOFTWARE releases in the check reply ("software", null for now); a separate
-updater component on the customer side applies them. TODO(signing): see app/package.py.
+Detector software (app/software.py): the check request carries detector_base + software_running, the reply's "software"
+lists every version visible to the customer ({version, requires_base, notes, published, package_sha256, package_bytes});
+the detector decides what it can install (base) and verifies the company signature itself. UPDATE_SOFTWARE_PUBKEY
+(optional) makes this server reject packages whose signature does not verify. TODO(signing): model packages, app/package.py.
 """
 import asyncio
 import hashlib
@@ -46,6 +53,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .package import PackageError, inspect_package
+from .software import Conflict as SoftwareConflict, SoftwarePackageError, SoftwareStore, inspect_software, load_public_key
 from .submissions import SubmissionError, SubmissionStore, validate_submission
 from .store import CUSTOMER_RE, KEY_RE, Conflict, Store, key_slug, now_iso, valid_release
 
@@ -67,6 +75,8 @@ class Settings:
     check_interval_s: int = 21600
     max_package_mb: int = 300
     max_submission_mb: int = 500
+    software_pubkey: str = ""                             # UPDATE_SOFTWARE_PUBKEY (optional): verify detector package signatures
+    max_software_mb: int = 50
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -75,7 +85,9 @@ class Settings:
                    client_keys=parse_client_keys(e.get("UPDATE_CLIENT_KEYS") or ""),
                    check_interval_s=int(e.get("UPDATE_CHECK_INTERVAL_S") or 21600),
                    max_package_mb=int(e.get("UPDATE_MAX_PACKAGE_MB") or 300),
-                   max_submission_mb=int(e.get("UPDATE_MAX_SUBMISSION_MB") or 500))
+                   max_submission_mb=int(e.get("UPDATE_MAX_SUBMISSION_MB") or 500),
+                   software_pubkey=(e.get("UPDATE_SOFTWARE_PUBKEY") or "").strip(),
+                   max_software_mb=int(e.get("UPDATE_MAX_SOFTWARE_MB") or 50))
 
     def validate(self):
         if self.publish_key and len(self.publish_key) < MIN_KEY_LEN:
@@ -87,6 +99,8 @@ class Settings:
                 raise ValueError(f"UPDATE_CLIENT_KEYS: customer {c!r} uses the publisher key")
         if not 10 <= self.check_interval_s <= 7 * 86400:
             raise ValueError("UPDATE_CHECK_INTERVAL_S must be 10..604800")
+        if self.software_pubkey:
+            load_public_key(self.software_pubkey)          # ValueError -> refuse to start (config bug)
 
 
 def parse_client_keys(raw: str) -> dict:
@@ -162,6 +176,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     s.validate()
     store = Store(s.data)
     subs = SubmissionStore(s.data)
+    sw = SoftwareStore(s.data)
+    sw_pub = load_public_key(s.software_pubkey) if s.software_pubkey else None
 
     @asynccontextmanager
     async def lifespan(app):
@@ -176,7 +192,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         yield
 
     app = FastAPI(title="yolo-cam update server", lifespan=lifespan, docs_url="/api/updates/docs", openapi_url="/api/updates/openapi.json")
-    app.state.settings, app.state.store, app.state.submissions = s, store, subs
+    app.state.settings, app.state.store, app.state.submissions, app.state.software = s, store, subs, sw
 
     @app.exception_handler(ApiError)
     async def _api_error(request, e: ApiError):
@@ -333,6 +349,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise ApiError(422, "body must be a JSON object")
         dv = body.get("detector_version")
         dv = str(dv)[:40] if isinstance(dv, (str, int, float)) else None
+        db = body.get("detector_base")
+        db = db[:128] if isinstance(db, str) else None
+        srun = body.get("software_running")
+        srun = srun[:40] if isinstance(srun, str) else None
         installed_in = body.get("installed") or []
         if not isinstance(installed_in, list) or len(installed_in) > MAX_INSTALLED:
             raise ApiError(422, f"'installed' must be a list of at most {MAX_INSTALLED} entries")
@@ -346,11 +366,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                            "version": str(it.get("version"))[:40] if it.get("version") is not None else None})
         # TODO(proxy): behind a reverse proxy request.client is the proxy; trust X-Forwarded-For only from it (uvicorn --forwarded-allow-ips)
         ip = request.client.host if request.client else None
-        await run_in_threadpool(store.record_checkin, customer, {"last_seen": now_iso(), "detector_version": dv, "installed": report, "ip": ip})
+        await run_in_threadpool(store.record_checkin, customer, {"last_seen": now_iso(), "detector_version": dv, "detector_base": db,
+                                                                   "software_running": srun, "installed": report, "ip": ip})
         models = await run_in_threadpool(offers, store, customer, installed)
         versions = await run_in_threadpool(release_lists, store, customer, installed)
+        software = {"current": dv, "base": db,
+                    "available": [{k: r.get(k) for k in ("version", "requires_base", "notes", "published", "package_sha256", "package_bytes")}
+                                  for r in await run_in_threadpool(sw.list) if visible(r, customer)]}
         return {"customer": customer, "server_time": now_iso(), "check_interval_s": s.check_interval_s, "models": models,
-                "releases": versions, "software": None}                       # TODO(software-updates): detector software release offer
+                "releases": versions, "software": software}
 
     @app.get("/api/updates/releases/{key}/{release}/package")
     def package(key: str, release: int, request: Request):
@@ -361,6 +385,92 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise ApiError(404, "release not found")
         return FileResponse(store.package_path(key, release), media_type="application/zip",
                             filename=f"yolo-cam-{key}-r{release}.zip",
+                            headers={"X-Package-Sha256": rel["package_sha256"], "Cache-Control": "no-store"})
+
+    # ---------------- detector software (signed code packages, see app/software.py) ----------------
+    def parse_customers(raw) -> list:
+        customers = []
+        for c in str(raw or "").split(","):
+            c = c.strip()
+            if not c:
+                continue
+            if not CUSTOMER_RE.match(c):
+                raise ApiError(422, f"bad customer id {c!r} (allowed: [A-Za-z0-9._-], max 40)")
+            if c not in customers:
+                customers.append(c)
+        if len(customers) > MAX_CUSTOMERS:
+            raise ApiError(422, f"at most {MAX_CUSTOMERS} customers per release")
+        return customers
+
+    @app.post("/api/updates/software", status_code=201)
+    async def publish_software(request: Request, notes: str = "", customers: str = ""):
+        publisher(request)
+        cap = s.max_software_mb << 20
+        try:
+            length = int(request.headers.get("content-length") or -1)
+        except ValueError:
+            raise ApiError(400, "bad Content-Length")
+        if length < 0:
+            raise ApiError(411, "Content-Length required")
+        if length > cap:
+            raise ApiError(413, f"package larger than {s.max_software_mb} MB")
+        if (request.headers.get("content-type") or "").split(";")[0].strip().lower() != "application/zip":
+            raise ApiError(415, "send the package zip as application/zip")
+        notes = notes.strip()
+        if len(notes) > MAX_NOTES:
+            raise ApiError(422, f"notes must be at most {MAX_NOTES} characters")
+        custs = parse_customers(customers)
+        store.ensure()
+        fd, tmp = tempfile.mkstemp(prefix="software-", suffix=".zip", dir=store.tmp)
+        try:
+            h, total = hashlib.sha256(), 0
+            with os.fdopen(fd, "wb") as f:
+                async for b in request.stream():
+                    total += len(b)
+                    if total > cap:
+                        raise ApiError(413, f"package larger than {s.max_software_mb} MB")
+                    h.update(b)
+                    f.write(b)
+            if not total:
+                raise ApiError(400, "empty upload")
+            try:
+                info = await run_in_threadpool(inspect_software, tmp, sw_pub)
+            except SoftwarePackageError as e:
+                raise ApiError(422, f"invalid detector package: {e}")
+            try:
+                rel = await run_in_threadpool(sw.publish, Path(tmp), info, notes, custs, h.hexdigest(), total, now_iso())
+            except SoftwareConflict as e:
+                raise ApiError(409, str(e))
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        unknown = [c for c in custs if c not in s.client_keys.values()]
+        log.info("published detector %s (base %s, %d bytes, signature %s, customers=%s)", rel["version"], rel["requires_base"],
+                 total, "verified" if rel["signature_verified"] else "not checked", custs or "all")
+        return JSONResponse({**rel, "warnings": [f"unknown customer(s): {', '.join(unknown)}"] if unknown else []}, status_code=201)
+
+    @app.get("/api/updates/software")
+    def list_software(request: Request):
+        publisher(request)
+        return {"versions": sw.list(), "customers": sorted(set(s.client_keys.values())), "signature_check": sw_pub is not None}
+
+    @app.delete("/api/updates/software/{version}")
+    def unpublish_software(version: str, request: Request):
+        publisher(request)
+        if not sw.delete(version):
+            raise ApiError(404, "version not found")
+        log.info("unpublished detector %s", version)
+        return {"deleted": {"version": version}}
+
+    @app.get("/api/updates/software/{version}/package")
+    def software_package(version: str, request: Request):
+        customer = customer_of(request)
+        rel = sw.get(version)
+        if rel is None or not visible(rel, customer):
+            raise ApiError(404, "version not found")
+        return FileResponse(sw.package_path(version), media_type="application/zip", filename=f"yolo-cam-detector-{version}.zip",
                             headers={"X-Package-Sha256": rel["package_sha256"], "Cache-Control": "no-store"})
 
     # ---------------- submissions (labelled teaching data: detector -> company) ----------------

@@ -1,0 +1,111 @@
+/* Pure helpers for the "System updates" tab (detector software versions; GET /api/detect/system). No DOM.
+   UMD: window.SystemLib / require(). */
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.SystemLib = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+  function parse(v) {
+    var m = /^(\d+)\.(\d+)\.(\d+)$/.exec(String(v || ''));
+    return m ? [+m[1], +m[2], +m[3]] : null;
+  }
+  // semver compare; unparsable versions sort lowest
+  function cmp(a, b) {
+    var x = parse(a) || [-1, -1, -1], y = parse(b) || [-1, -1, -1];
+    for (var i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+    return 0;
+  }
+  function fmtDate(iso) { return iso ? String(iso).replace('T', ' ').slice(0, 16) : ''; }
+  function isRunning(view, value) { return !!view && (value === view.running || (value !== 'builtin' && value === view.version)); }
+
+  // Every version the customer can see: the built-in one, versions installed in the volume, versions offered by the
+  // update server (newest first, one entry per version number; the built-in copy wins over a download of the same number).
+  function options(view) {
+    if (!view) return [];
+    var byVer = {}, list = [];
+    function add(value, version, extra) {
+      if (!parse(version)) return;
+      var e = byVer[version];
+      if (!e) { e = byVer[version] = { value: value, version: version, builtin: false, installed: false, offered: false, installable: true, reason: null, notes: '', published: null }; list.push(e); }
+      for (var k in extra) if (extra[k] != null && extra[k] !== '' && !(k === 'installable' && e.builtin)) e[k] = extra[k];
+      return e;
+    }
+    if (view.builtin_version) add('builtin', view.builtin_version, { builtin: true });
+    (view.installed || []).forEach(function (i) {
+      if (byVer[i.version] && byVer[i.version].builtin) return;
+      add(i.version, i.version, { installed: true, installable: !!i.installable, reason: i.reason, notes: i.notes });
+    });
+    (view.available || []).forEach(function (a) {
+      if (byVer[a.version] && byVer[a.version].builtin) return;
+      var e = add(a.version, a.version, { offered: true, notes: a.notes, published: a.published });
+      if (e && !e.installed) { e.installable = !!a.installable; e.reason = a.reason || null; }
+    });
+    if (view.running && view.running !== 'builtin' && !byVer[view.running]) add(view.running, view.running, { installed: true });
+    list.sort(function (a, b) { return cmp(b.version, a.version); });
+    var cur = view.version;
+    return list.map(function (e, idx) {
+      var running = isRunning(view, e.value) || (e.builtin && view.running === 'builtin');
+      var tags = [];
+      if (idx === 0 && list.length > 1) tags.push('newest');
+      if (e.builtin) tags.push('built-in');
+      if (running) tags.push('running');
+      else if (idx !== 0 && cmp(e.version, cur) < 0) tags.push('older');
+      else if (idx !== 0 && cmp(e.version, cur) > 0) tags.push('newer');
+      var reason = running ? 'running now' : !view.enabled ? (view.reason || 'software updates are off') : (e.builtin ? null : e.reason);
+      var disabled = running || !view.enabled || (!e.builtin && !e.installable);
+      return { value: e.value, version: e.version, label: e.version + (tags.length ? ' — ' + tags.join(' · ') : '') + (disabled && !running && reason ? ' (' + reason + ')' : ''),
+        disabled: disabled, reason: reason, notes: e.notes || '', published: fmtDate(e.published), builtin: e.builtin, running: running,
+        direction: cmp(e.version, cur) < 0 ? 'older' : cmp(e.version, cur) > 0 ? 'newer' : 'same', download: !e.builtin && !e.installed };
+    });
+  }
+  // the option to preselect: the offered update, else the first selectable one, else the running one
+  function defaultChoice(view, opts) {
+    var up = view && view.update_available, i;
+    if (up) for (i = 0; i < opts.length; i++) if (opts[i].value === up.version && !opts[i].disabled) return up.version;
+    for (i = 0; i < opts.length; i++) if (!opts[i].disabled) return opts[i].value;
+    for (i = 0; i < opts.length; i++) if (opts[i].running) return opts[i].value;
+    return opts.length ? opts[0].value : null;
+  }
+  function find(opts, value) { return opts.filter(function (o) { return o.value === value; })[0] || null; }
+  function runningText(view) {
+    if (!view) return '';
+    return view.running === 'builtin' ? 'Running: built-in version (came with this installation)' : 'Running: installed from the update server';
+  }
+  function banner(view) {
+    var u = view && view.update_available;
+    if (!u || view.switching) return null;
+    if (view.last_failure && view.last_failure.version === u.version) return null;   // just failed: no nagging, still in the list
+    return { version: u.version, text: 'Update available: version ' + u.version + ' (you have ' + view.version + ')', notes: u.notes || '' };
+  }
+  function actionLabel(opt) {
+    if (!opt) return 'Install selected version';
+    return opt.direction === 'older' ? 'Revert to selected version' : 'Install selected version';
+  }
+  function confirmText(view, opt) {
+    var what = opt.builtin ? 'the built-in version ' + opt.version : 'version ' + opt.version;
+    return (opt.direction === 'older' ? 'Go back to ' : 'Switch to ') + what + ' (now: ' + view.version + ')?\n\n' +
+      (opt.download ? 'It is downloaded from the update server and checked first. ' : '') +
+      'The detector then restarts on it: this takes a few seconds, live detection and teaching are interrupted. ' +
+      'If the new version does not start, the detector goes back to ' + view.version + ' by itself.';
+  }
+  function failureText(view) {
+    var f = view && view.last_failure;
+    if (!f) return '';
+    var back = f.rolled_back_to === 'builtin' ? 'the built-in version' : f.rolled_back_to ? 'version ' + f.rolled_back_to : 'the previous version';
+    return 'Version ' + f.version + ' could not start and was rolled back to ' + back + ' (' + (f.reason || 'unknown reason') + ')' + (f.time ? ' · ' + fmtDate(f.time) : '') + '.';
+  }
+  // switching: done once the launcher has finished (no request / pending left) and the detector answers health again
+  function switchState(target, sys, healthy) {
+    if (!sys || !healthy) return { done: false, text: 'The detector is restarting…' };
+    if (sys.switching) return { done: false, text: sys.switching.phase === 'starting' ? 'Starting version ' + sys.switching.target + ' and checking that it works…' : 'Stopping the detector…' };
+    var ok = target === 'builtin' ? sys.running === 'builtin' : sys.running === target;
+    return { done: true, ok: ok, text: ok ? 'Now running version ' + sys.version + '.' : failureText(sys) || 'The switch did not complete; still running ' + sys.version + '.' };
+  }
+  function applyError(status, body) {
+    var e = body && body.error;
+    if (status === 0) return 'Cannot reach the detector.';
+    return e ? String(e) : 'Switching failed (HTTP ' + status + ').';
+  }
+  return { cmp: cmp, options: options, defaultChoice: defaultChoice, find: find, runningText: runningText, banner: banner, actionLabel: actionLabel,
+    confirmText: confirmText, failureText: failureText, switchState: switchState, applyError: applyError, fmtDate: fmtDate };
+});
