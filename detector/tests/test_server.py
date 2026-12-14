@@ -206,7 +206,7 @@ def test_ui_served_and_root_redirects(client):
     assert r.status_code in (302, 307) and r.headers["location"] == "/detect/"
     assert client.get("/detect", follow_redirects=False).headers["location"] == "/detect/"
     r = client.get("/detect/")
-    assert r.status_code == 200 and "app.js" in r.text and r.headers["cache-control"] == "no-cache"
+    assert r.status_code == 200 and "app.js" in r.text and r.headers["cache-control"] == "no-store"
     assert "tabTrain" not in r.text and "train.js" not in r.text and "YC" not in r.text
     assert client.get("/detect/app.js").status_code == 200
     assert client.get("/detect/../app/server.py").status_code == 404

@@ -342,7 +342,7 @@ def create_app(cfg: Config | None = None, worker_cmd=None, web_dir: Path | None 
     async def no_cache_ui(request, call_next):
         resp = await call_next(request)
         if request.url.path.startswith("/train/"):
-            resp.headers["Cache-Control"] = "no-cache"      # always revalidate: UI updates must not need a hard reload
+            resp.headers["Cache-Control"] = "no-store"      # never keep UI files: after a version switch the browser must load the new ones
         return resp
 
     web = web_dir or WEB_DIR

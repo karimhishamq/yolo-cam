@@ -564,7 +564,7 @@ def create_app(settings: Settings | None = None, loader=None, update_transport=N
     async def no_cache_ui(request, call_next):
         resp = await call_next(request)
         if request.url.path.startswith("/detect/"):
-            resp.headers["Cache-Control"] = "no-cache"      # always revalidate: UI updates must not need a hard reload
+            resp.headers["Cache-Control"] = "no-store"      # never keep UI files: after a version switch the browser must load the new ones
         return resp
 
     if s.web.is_dir():

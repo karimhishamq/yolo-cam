@@ -92,7 +92,7 @@ def test_train_ui_served(client):
     assert r.status_code == 307 and r.headers["location"] == "/train/"
     assert client.get("/train", follow_redirects=False).headers["location"] == "/train/"
     r = client.get("/train/")
-    assert r.status_code == 200 and "train.js" in r.text and "app.js" not in r.text and r.headers["cache-control"] == "no-cache"
+    assert r.status_code == 200 and "train.js" in r.text and "app.js" not in r.text and r.headers["cache-control"] == "no-store"
     assert client.get("/train/trainlib.js").status_code == 200
 
 
