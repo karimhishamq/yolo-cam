@@ -96,3 +96,9 @@ test('publish helpers: model key, customers, installed text', () => {
   assert.equal(L.installedText([{ key: 'pen', release: 2 }, { key: 'cup', release: 1 }], { pen: 3, cup: 1 }), 'pen r2 (latest r3), cup r1');
   assert.equal(L.installedText([], {}), 'none');
 });
+
+test('fmtCheckTime: time only today, date + time otherwise', () => {
+  assert.equal(L.fmtCheckTime('2026-12-14T13:21:05Z', '2026-12-14T18:00:00.000Z'), '13:21');
+  assert.equal(L.fmtCheckTime('2026-12-13T13:21:05Z', '2026-12-14T18:00:00.000Z'), '2026-12-13 13:21');
+  assert.equal(L.fmtCheckTime(null, '2026-12-14T18:00:00.000Z'), 'not yet');
+});

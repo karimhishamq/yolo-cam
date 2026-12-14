@@ -1,6 +1,6 @@
 /* Train tab (light theme, matches style.css) */
 #viewTrain{flex:1;min-height:0;overflow:auto;padding:14px 18px 40px}
-.tw{max-width:1180px;margin:0 auto}
+.tw{max-width:var(--pw);margin:0 auto}
 .tw h2{margin:0 0 4px;font-size:20px}.tw h3{margin:0 0 8px;font-size:15px}.tw p{margin:4px 0}
 .muted{color:#5b6572}.small{font-size:12px}.mono{font-variant-numeric:tabular-nums}
 .steps{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 14px;padding:0;list-style:none}
@@ -45,3 +45,7 @@ pre.log{background:#101418;color:#c9d4e0;padding:10px;border-radius:6px;max-heig
 img.contact{width:100%;max-width:960px;border-radius:6px;display:block}
 a.btn{text-decoration:none;display:inline-block}a.btn:not(.pri){color:#1b1f24}
 #publishing .card td{vertical-align:top}.modal .field{margin:8px 0}
+/* objects page: compact rows (one picture, "Show frames" opens the strip) and the sticky "Train a model" bar */
+.card.orow{padding:8px 14px;margin:0 0 8px}
+.othumb{width:72px;height:54px;object-fit:cover;border-radius:4px;background:#e4e8ee;display:block;flex:0 0 72px}
+.stickybar{position:sticky;bottom:-40px;z-index:5;margin:6px 0 -40px;padding:10px 0 50px;background:linear-gradient(#f2f4f700,#f2f4f7 12px)}   /* -40px: #viewTrain bottom padding (sticky stops at the padding edge) */

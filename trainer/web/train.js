@@ -92,8 +92,10 @@
   badge.onclick = function () { if (S.active) { if (!visible) showSection('train'); TU.go('train'); } };
 
   // ---- Objects page: objects received from customers ----
+  // one compact row per object (first sample as a small picture); "Show frames" opens the full strip, loaded only then
+  var openStrips = {};   // object id -> strip open (kept across redraws of this page)
   TU.steps.objects = { render: function (root) {
-    var err = TU.errBox(), list = h('div', { class: 'objs' }), stor = h('p', { class: 'muted small', text: '' }), dead = false;
+    var err = TU.errBox(), list = h('div', { class: 'objs' }), dead = false;
     var objs = S.objects, ready = objs.filter(L.isReady), statusLine = h('span', { class: 'small muted', id: 'subStatus', text: '' });
     S.sel = (S.sel || []).filter(function (id) { return ready.some(function (o) { return o.id === id; }); });
     var trainBtn = h('button', { class: 'btn pri', id: 'toTrain', onclick: function () { TU.go('train'); } }, '');
@@ -103,8 +105,7 @@
       if (!st) return;
       if (!st.enabled) { statusLine.textContent = st.hint || 'Fetching customer objects is off.'; checkBtn.disabled = true; return; }
       checkBtn.disabled = !!st.checking;
-      statusLine.textContent = 'Last check: ' + (st.last_check ? L.fmtDate(st.last_check) : 'not yet') + (st.interval_s ? ' · checks automatically every ' + Math.round(st.interval_s) + ' s' : ' · automatic checks off') +
-        ' · ' + st.imported_total + ' received so far' + (st.last_error ? ' · last problem: ' + st.last_error : '');
+      statusLine.textContent = 'Last check ' + L.fmtCheckTime(st.last_check, new Date().toISOString()) + (st.last_error ? ' · last problem: ' + st.last_error : '');
     }
     async function checkNow() {
       err.clear(); checkBtn.disabled = true; var old = checkBtn.textContent; checkBtn.textContent = ''; TU.put(checkBtn, TU.spinner(), 'Checking…');
@@ -118,29 +119,38 @@
       checkBtn.textContent = old; checkBtn.disabled = false;
     }
     function strip(o) {
-      var ss = o.samples || [];
-      if (!ss.length) return null;
-      return h('div', { class: 'film', 'aria-label': 'Labelled frames of ' + o.name }, ss.map(function (x) {
+      return h('div', { class: 'film', 'aria-label': 'Labelled frames of ' + o.name }, (o.samples || []).map(function (x) {
         return h('img', { src: api.previewUrl(o.id, x.sid, x.fid, 160), loading: 'lazy', alt: 'labelled frame ' + x.fid, title: 'frame ' + x.fid + ' (outline as labelled by the customer)' });
       }));
     }
     function row(o) {
-      var s = L.objectStatus(o), isReady = s.key === 'ready';
+      var s = L.objectStatus(o), isReady = s.key === 'ready', ss = o.samples || [], film = null;
       var cb = h('input', { type: 'checkbox', disabled: !isReady, checked: S.sel.indexOf(o.id) >= 0, 'aria-label': 'Include ' + o.name + ' in training', onchange: function () { S.sel = S.sel.filter(function (x) { return x !== o.id; }); if (cb.checked) S.sel.push(o.id); upd(); } });
-      return h('div', { class: 'card', 'data-oid': o.id },
+      var thumb = ss.length ? h('img', { class: 'othumb', src: api.previewUrl(o.id, ss[0].sid, ss[0].fid, 160), loading: 'lazy', alt: 'labelled frame of ' + o.name, title: 'frame ' + ss[0].fid + ' (outline as labelled by the customer)' }) : h('span', { class: 'othumb', 'aria-hidden': 'true' });
+      var card = h('div', { class: 'card orow', 'data-oid': o.id });
+      var toggle = ss.length ? h('button', { class: 'btn sm', 'aria-expanded': 'false', onclick: function () { setOpen(!openStrips[o.id]); } }, 'Show frames') : null;
+      function setOpen(open) {
+        openStrips[o.id] = open;
+        if (open && !film) { film = strip(o); TU.put(card, film); }   // lazy: the strip's images load on first open only
+        if (film) film.hidden = !open;
+        toggle.textContent = open ? 'Hide frames' : 'Show frames'; toggle.setAttribute('aria-expanded', String(open));
+      }
+      TU.put(card,
         h('div', { class: 'row sp' },
-          h('div', { class: 'row' }, cb, h('div', null,
+          h('div', { class: 'row grow' }, cb, thumb, h('div', null,
             h('div', { class: 'row' }, h('span', { class: 'oname', text: o.name }), o.class_name && o.class_name !== o.name ? h('span', { class: 'small muted', text: 'class "' + o.class_name + '"' }) : null,
               h('span', { class: 'pill info', title: 'Customer who taught this object', text: o.customer || 'unknown customer' })),
-            h('div', { class: 'small muted', text: 'received ' + L.fmtDate(o.received || o.created) + ' · ' + L.sessionSummary(o) }))),
+            h('div', { class: 'small muted', text: 'received ' + L.fmtDate(o.received || o.created) }))),
           h('span', { class: 'pill ' + (isReady ? 'ok' : 'warn'), text: s.text }),
-          h('button', { class: 'btn danger', onclick: async function () { if (await TU.confirm('Delete "' + o.name + '" from ' + (o.customer || 'this customer') + ' and all of its frames and labels?', 'Delete', true)) { try { await api.deleteObject(o.id); await TU.refreshObjects(); TU.go('objects'); } catch (e) { err.show(e); } } } }, 'Delete')),
-        strip(o));
+          h('div', { class: 'row' }, toggle,
+            h('button', { class: 'btn danger', onclick: async function () { if (await TU.confirm('Delete "' + o.name + '" from ' + (o.customer || 'this customer') + ' and all of its frames and labels?', 'Delete', true)) { try { await api.deleteObject(o.id); await TU.refreshObjects(); TU.go('objects'); } catch (e) { err.show(e); } } } }, 'Delete'))));
+      if (toggle && openStrips[o.id]) setOpen(true);
+      return card;
     }
     TU.put(root, h('div', { class: 'row sp' }, h('div', null, h('h2', { text: 'Objects from customers' }), h('p', { class: 'muted', text: 'Customers teach objects in their detector (record, outline, review) and send them to us. Pick objects and train a model with them.' })), checkBtn), err,
       h('p', null, statusLine),
       objs.length ? list : h('div', { class: 'card muted', text: 'No objects yet. Customers teach objects in their detector (Teach a new object -> Send); they appear here after the next check.' }),
-      h('div', { class: 'row' }, trainBtn, h('button', { class: 'btn', onclick: function () { TU.go('results'); } }, 'Trained models')), stor);
+      h('div', { class: 'stickybar' }, trainBtn));
     objs.forEach(function (o) { TU.put(list, row(o)); });
     upd();
     // the trainer also imports in the background (every interval_s): watch its counter and redraw when objects arrive
@@ -158,10 +168,6 @@
       }).catch(function () {}).then(function () { if (!dead) watchT = setTimeout(watch, document.hidden ? 30000 : 10000); });
     }
     watch();
-    api.storage().then(function (s) {
-      if (dead) return; var used = (s.objects || []).reduce(function (n, o) { return n + (o.bytes || 0); }, 0);
-      stor.textContent = 'Storage: objects ' + L.fmtBytes(used) + ' · models ' + L.fmtBytes(s.models_bytes) + ' · free disk ' + L.fmtBytes((s.free_disk_mb || 0) * 1048576);
-    }).catch(function () {});
     return function () { dead = true; clearTimeout(watchT); };
   } };
 

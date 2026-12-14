@@ -6,7 +6,7 @@
   'use strict';
   var L = window.SystemLib;
   var root = document.getElementById('viewSystem'), tab = document.getElementById('tabSystem');
-  var view = null, visible = false, pollT = 0, busy = null, msg = '', msgBad = false, choice = null, checking = false;
+  var view = null, visible = false, pollT = 0, busy = null, msg = '', msgBad = false, choice = null, checking = false, otherOpen = false;
 
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
   function toast(t, bad) {
@@ -20,10 +20,12 @@
     return { status: r.status, ok: r.ok, body: j };
   }
   function markTab() { tab.classList.toggle('dot', !!(view && (view.update_available || view.last_failure))); }
+  // running version next to the product name in the page header ("yolo-cam Detector · V3"); left out while unknown
+  function markVersion() { var e = document.getElementById('appVer'); if (e) e.textContent = view && view.version ? ' · ' + view.version : ''; }
 
   async function refresh() {
     var r = await getJSON('/api/detect/system');
-    if (r.ok && r.body) { view = r.body; markTab(); if (visible && !busy) render(); }
+    if (r.ok && r.body) { view = r.body; markTab(); markVersion(); if (visible && !busy) render(); }
   }
   function loop() { clearTimeout(pollT); if (!document.hidden) refresh(); pollT = setTimeout(loop, visible ? 30000 : 300000); }
 
@@ -53,26 +55,6 @@
       up.onclick = function () { start(b.version); };
       box.append(ban);
     }
-    var opts = L.options(view);
-    if (!choice || !L.find(opts, choice)) choice = L.defaultChoice(view, opts);
-    var row = el('div', 'sysrow'), lab = el('label', null, 'All versions '), sel = el('select');
-    sel.id = 'sysVersion';
-    opts.forEach(function (o) { var e = el('option', null, o.label); e.value = o.value; e.disabled = o.disabled; if (o.reason) e.title = o.reason; sel.append(e); });
-    sel.value = choice || '';
-    lab.append(sel);
-    var cur = L.find(opts, choice), go = el('button', 'pri', L.actionLabel(cur));
-    go.disabled = !cur || cur.disabled || !!view.switching;
-    sel.onchange = function () { choice = sel.value; render(); };
-    go.onclick = function () { start(choice); };
-    row.append(lab, go);
-    box.append(row);
-    if (cur) {
-      var info = [cur.published ? 'published ' + cur.published : '', cur.builtin ? 'came with this installation' : cur.download ? 'will be downloaded from the update server' : cur.running ? '' : 'already on this detector']
-        .filter(Boolean).join(' · ');
-      if (info) box.append(el('p', 'small muted', info));
-      if (cur.notes) box.append(el('p', 'notes', cur.notes));
-      if (cur.disabled && !cur.running && cur.reason) box.append(el('p', 'small muted', 'Not selectable: ' + cur.reason));
-    }
     if (msg) box.append(el('div', msgBad ? 'uerr' : 'sysok', msg));
     var srv = el('div', 'syssrv');
     if (view.server) {
@@ -85,7 +67,32 @@
       srv.append(el('span', 'small muted', 'No update server is configured: only the built-in version and versions already on this detector can be chosen.'));
     }
     box.append(srv);
-    box.append(el('p', 'small muted', 'Model updates are on the Detect page.'));
+    // every version (newer and older): collapsed by default, stays open across re-renders once opened
+    var opts = L.options(view);
+    if (!choice || !L.find(opts, choice)) choice = L.defaultChoice(view, opts);
+    var other = el('details', 'sysother'), sum = el('summary', null, 'Other versions');
+    other.open = otherOpen;
+    other.ontoggle = function () { otherOpen = other.open; };
+    other.append(sum);
+    var row = el('div', 'sysrow'), lab = el('label', null, 'All versions '), sel = el('select');
+    sel.id = 'sysVersion';
+    opts.forEach(function (o) { var e = el('option', null, o.label); e.value = o.value; e.disabled = o.disabled; if (o.reason) e.title = o.reason; sel.append(e); });
+    sel.value = choice || '';
+    lab.append(sel);
+    var cur = L.find(opts, choice), go = el('button', 'pri', L.actionLabel(cur));
+    go.disabled = !cur || cur.disabled || !!view.switching;
+    sel.onchange = function () { choice = sel.value; render(); };
+    go.onclick = function () { start(choice); };
+    row.append(lab, go);
+    other.append(row);
+    if (cur) {
+      var info = [cur.published ? 'published ' + cur.published : '', cur.builtin || cur.running ? '' : cur.download ? 'will be downloaded from the update server' : 'already on this detector']
+        .filter(Boolean).join(' · ');
+      if (info) other.append(el('p', 'small muted', info));
+      if (cur.notes) other.append(el('p', 'notes', cur.notes));
+      if (cur.disabled && !cur.running && cur.reason) other.append(el('p', 'small muted', 'Not selectable: ' + cur.reason));
+    }
+    box.append(other);
   }
 
   async function checkNow() {

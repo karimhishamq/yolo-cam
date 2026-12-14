@@ -2,26 +2,28 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>yolo-cam Detect</title><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="teach.css"></head>
 <body>
-<nav class="tabs" role="tablist" aria-label="Sections"><button id="tabDetect" role="tab" aria-selected="true" aria-controls="viewDetect">Detect</button><button id="tabTeach" role="tab" aria-selected="false" aria-controls="viewTeach">Teach a new object</button><button id="tabSystem" role="tab" aria-selected="false" aria-controls="viewSystem" title="Detector software version: update or go back to an older version">System updates</button><button id="teachBadge" hidden title="A teaching job is running"></button></nav>
+<div class="appbar"><span class="appname" id="appName">yolo-cam Detector<span id="appVer"></span></span><nav class="tabs" role="tablist" aria-label="Sections"><button id="tabDetect" role="tab" aria-selected="true" aria-controls="viewDetect">Detect</button><button id="tabTeach" role="tab" aria-selected="false" aria-controls="viewTeach">Teach a new object</button><button id="tabSystem" role="tab" aria-selected="false" aria-controls="viewSystem" title="Detector software version: update or go back to an older version">System updates</button><button id="teachBadge" hidden title="A teaching job is running"></button></nav></div>
 <header id="detectBar">
-  <b class="brand">Detect</b>
-  <select id="cam" title="Camera"></select>
+  <label>Camera <select id="cam"></select></label>
   <button id="startBtn">Start camera</button>
   <label>Model <select id="model" title="Model"><option value="fast">COCO Fast (n)</option><option value="accurate">COCO Accurate (s)</option></select></label>
   <span id="modelTools" hidden><button id="importBtn" title="Install a model package (.zip) exported by the trainer">Import model</button><button id="removeBtn" hidden title="Remove the selected custom model from this detector">Remove</button><input id="importFile" type="file" accept=".zip,application/zip" hidden></span>
   <button id="versionsBtn" hidden title="Installed models from the update server: switch to another release">Versions</button>
-  <label>Conf <input id="conf" type="range" min="0.05" max="0.95" step="0.05" value="0.35"> <b id="confV">0.35</b></label>
-  <label id="noPersonLbl"><input id="noPerson" type="checkbox" checked> Hide persons</label>
-  <label>Brightness <input id="bright" type="range" min="0.6" max="2.5" step="0.1" value="1.4"> <b id="brightV">1.4</b></label>
-  <label>Outline <select id="outline"><option value="exact" selected>Exact</option><option value="box">Box</option></select></label>
-  <label>Stability <select id="stab"><option value="off">Off</option><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select></label>
-  <label><input id="mirror" type="checkbox" checked> Mirror</label>
+  <button id="settingsBtn" aria-expanded="false" aria-controls="settingsPanel" title="Detection and display settings"><span aria-hidden="true">&#9881;</span> Settings</button>
   <span id="stats">FPS – · latency – · model –</span>
+  <div id="settingsPanel" class="settings" role="group" aria-label="Settings" hidden>
+    <label>Conf <input id="conf" type="range" min="0.05" max="0.95" step="0.05" value="0.35"> <b id="confV">0.35</b></label>
+    <label id="noPersonLbl"><input id="noPerson" type="checkbox" checked> Hide persons</label>
+    <label>Brightness <input id="bright" type="range" min="0.6" max="2.5" step="0.1" value="1.4"> <b id="brightV">1.4</b></label>
+    <label>Outline <select id="outline"><option value="exact" selected>Exact</option><option value="box">Box</option></select></label>
+    <label>Stability <select id="stab"><option value="off">Off</option><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select></label>
+    <label><input id="mirror" type="checkbox" checked> Mirror</label>
+  </div>
 </header>
 <div id="msg" class="msg"></div>
 <section id="updates" class="updates" aria-label="Model updates" hidden></section>
 <section id="versions" class="updates versions" aria-label="Model versions" hidden></section>
-<main id="viewDetect" role="tabpanel" aria-labelledby="tabDetect"><div id="stage"><video id="v" playsinline muted></video><canvas id="c"></canvas></div></main>
+<main id="viewDetect" role="tabpanel" aria-labelledby="tabDetect"><div id="stage"><video id="v" playsinline muted></video><canvas id="c"></canvas></div><div id="camPh" class="camph"><button id="bigStart" class="bigstart">Start camera</button></div></main>
 <section id="viewTeach" role="tabpanel" aria-labelledby="tabTeach" hidden></section>
 <section id="viewSystem" role="tabpanel" aria-labelledby="tabSystem" hidden></section>
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>

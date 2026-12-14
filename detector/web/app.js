@@ -174,16 +174,17 @@ async function start() {
     v.srcObject = stream; await v.play();
     await listCams();
     const t = stream.getVideoTracks()[0]; if (t && t.getSettings().deviceId) $('cam').value = t.getSettings().deviceId;
-    running = true; resetTracks(); if (!rafId) rafId = requestAnimationFrame(loop); $('startBtn').textContent = 'Stop camera'; busy = false; pump();
+    running = true; resetTracks(); if (!rafId) rafId = requestAnimationFrame(loop); $('startBtn').textContent = 'Stop camera'; $('camPh').hidden = true; busy = false; pump();
   } catch (e) { say(errMsg(e)); stop(true); }
 }
 function stop(quiet) {
   running = false; if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; v.srcObject = null;
-  dets = null; clearTimeout(errT); errN = 0; resetTracks(); ctx.clearRect(0, 0, c.width, c.height); $('startBtn').textContent = 'Start camera';
+  dets = null; clearTimeout(errT); errN = 0; resetTracks(); ctx.clearRect(0, 0, c.width, c.height); $('startBtn').textContent = 'Start camera'; $('camPh').hidden = false;
   if (!quiet) $('stats').textContent = 'FPS – · latency – · model –';
 }
 
 $('startBtn').onclick = () => running ? stop() : start();
+$('bigStart').onclick = () => { if (!running) start(); };   // big button in the empty video area (hidden while the camera runs)
 $('cam').onchange = () => running && start();
 function setModel(m) {
   model = m; resetTracks(); syncTracker();
@@ -316,10 +317,16 @@ setBright(bright);
 $('stab').value = ['off', 'low', 'medium', 'high'].includes(stab) ? stab : 'medium';
 $('stab').onchange = e => { localStorage.setItem('yc_stab', e.target.value); resetTracks(); syncTracker(); sendCfg(); };
 syncTracker();
+// "Settings" panel under the toolbar (Conf, Hide persons, Brightness, Outline, Stability, Mirror); open / closed is remembered
+function setSettings(open) { $('settingsPanel').hidden = !open; $('settingsBtn').setAttribute('aria-expanded', String(open)); $('settingsBtn').classList.toggle('on', open); localStorage.setItem('yc_settings', open ? '1' : '0'); }
+$('settingsBtn').onclick = () => setSettings($('settingsPanel').hidden);
+setSettings(localStorage.getItem('yc_settings') === '1');
 $('outline').onchange = e => { exact = e.target.value === 'exact'; draw(); };
 $('mirror').onchange = e => { mirror = e.target.checked; v.classList.toggle('mirror', mirror); c.classList.toggle('mirror', mirror); draw(); };
 v.classList.add('mirror'); c.classList.add('mirror');
 window.addEventListener('resize', draw); v.addEventListener('resize', draw);
+// the video is as large as the space under the toolbar allows (that space changes with the Settings panel and messages)
+if (window.ResizeObserver) new ResizeObserver(() => { document.documentElement.style.setProperty('--stageh', ($('viewDetect').clientHeight - 16) + 'px'); }).observe($('viewDetect'));
 if (!window.isSecureContext) say(errMsg());
 else if (!navigator.mediaDevices) say('This browser does not support camera access.');
 else listCams();

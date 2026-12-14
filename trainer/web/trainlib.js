@@ -31,6 +31,13 @@
     return (n / 1073741824).toFixed(2) + ' GB';
   }
   function fmtDate(iso) { return iso ? String(iso).replace('T', ' ').slice(0, 16) : '–'; }
+  // "Last check" on the Objects page: time only when it is today, else date + time. Compared in the timestamp's own
+  // calendar (the trainer stamps UTC "...Z"; pass now as an ISO string in the same zone, e.g. new Date().toISOString()).
+  function fmtCheckTime(iso, nowIso) {
+    if (!iso) return 'not yet';
+    var d = fmtDate(iso);
+    return nowIso && String(nowIso).slice(0, 10) === String(iso).slice(0, 10) ? d.slice(11) : d;
+  }
   function fmtPct(p) { return p == null || !isFinite(p) ? '–' : (p < 10 ? p.toFixed(1) : Math.round(p)) + '%'; }
   function clampPct(p) { return p == null || !isFinite(p) ? 0 : Math.max(0, Math.min(100, p)); }
 
@@ -188,7 +195,7 @@
   // the object picker / lists: "Pen · acme"
   function objectLabel(o) { return (o.name || o.id) + (o.customer ? ' · ' + o.customer : ''); }
 
-  return { esc: esc, isActive: isActive, fmtDur: fmtDur, fmtEta: fmtEta, fmtBytes: fmtBytes, fmtPct: fmtPct, fmtDate: fmtDate, clampPct: clampPct, jobBadgeText: jobBadgeText,
+  return { esc: esc, isActive: isActive, fmtDur: fmtDur, fmtEta: fmtEta, fmtBytes: fmtBytes, fmtPct: fmtPct, fmtDate: fmtDate, fmtCheckTime: fmtCheckTime, clampPct: clampPct, jobBadgeText: jobBadgeText,
     pickActiveJob: pickActiveJob, pickTrainJob: pickTrainJob, parseJobEvent: parseJobEvent, parseSSE: parseSSE, speedVsEstimate: speedVsEstimate, chartSeries: chartSeries,
     trainSession: trainSession, valSession: valSession, objectStatus: objectStatus, sessionSummary: sessionSummary, objectLabel: objectLabel,
     labelledFrames: labelledFrames, isReady: isReady, approxTrainImages: approxTrainImages, approxValImages: approxValImages,

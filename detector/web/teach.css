@@ -10,7 +10,7 @@
 .tabs button{border:1px solid #d5d9df;border-bottom:none;border-radius:6px 6px 0 0;padding:6px 14px;font-weight:600;color:#5b6572;margin-bottom:-1px}
 .tabs button[aria-selected="true"]{background:#f2f4f7;color:#1b4fb0;border-color:#b9c0ca}
 #teachBadge{margin-left:auto;align-self:center;font-size:12px;color:#1b4fb0;cursor:pointer;background:none;border:none}
-:is(#viewTeach,.modal) .tw{max-width:1180px;margin:0 auto}
+:is(#viewTeach,.modal) .tw{max-width:var(--pw);margin:0 auto}
 :is(#viewTeach,.modal) .tw h2{margin:0 0 4px;font-size:20px}
 :is(#viewTeach,.modal) .tw h3{margin:0 0 8px;font-size:15px}
 :is(#viewTeach,.modal) .tw p{margin:4px 0}
