@@ -5,4 +5,4 @@
 # V<n> and trainer V<n>, built and published separately (tools/build_package.py --module trainer reads it from here,
 # refuses to build on a V<n> branch with another name, and the package's manifest must say the same). Shown in the
 # trainer's "System updates" tab. The next release is made on a new branch V<n+1> with TRAINER_VERSION set to that name.
-TRAINER_VERSION = "V5"
+TRAINER_VERSION = "V6"
