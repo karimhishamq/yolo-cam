@@ -114,8 +114,8 @@ TODO(privacy): consent notice before Send (not implemented; owner decision).
 
 ## Trainer (`trainer/`, company only)
 - FastAPI, port 8800; heavy work in subprocesses (see [train-spec.md](train-spec.md)). UI: `web/` at `/train/` (`/` redirects),
-  two tabs like the detector's: **Train** and **System updates** (`#updates`, trainer software updates, see "Software
-  updates" below). The Train tab has three pages: **Objects** (imported customer objects, read-only: customer, name, received, frame/label counts, thumbnails,
+  tabs like the detector's: **Train**, **Backgrounds** (`#backgrounds`, background photo library, V6) and **System
+  updates** (`#updates`, trainer software updates, see "Software updates" below). The Train tab has three pages: **Objects** (imported customer objects, read-only: customer, name, received, frame/label counts, thumbnails,
   delete, "Check for new objects"), **Train** (dataset build + training, started by hand), **Results** (models, Export,
   Publish, Published, Customers). No camera, no SAM: recording and labelling moved to the detector.
 - Import (`app/submissions.py`; uses `UPDATE_SERVER_URL` + `UPDATE_PUBLISH_KEY`): every `SUBMISSIONS_POLL_S` (default 60;
@@ -129,6 +129,13 @@ TODO(privacy): consent notice before Send (not implemented; owner decision).
   else "pen2", else "pen3", ... (`submissions.unique_name`); the name the customer typed is kept as `taught_name`. That
   name is the class name in the dataset and the published model. `dsbuild` numbers repeats the same way as a safety net. The Publish dialog's customers field is prefilled with
   the customers whose objects are in the model's dataset (`customers` in the dataset's build.json), still editable.
+- Background photo library (V6, `app/library.py`, `app/libfetch.py`, `app/library_api.py`, UI `web/train-library.js`):
+  `/data/library/{index.json, photos/<id>.jpg, thumbs/<id>.jpg}`. Photos come from Megalith-10m (Flickr, CC0 / Public
+  Domain Mark as labelled by the uploaders - labels can be wrong, legal check before selling) through a `library` job
+  (outgoing HTTPS to `datasets-server.huggingface.co` and `*.staticflickr.com` only, generic User-Agent, nothing about
+  the company or customers is sent). They are reviewed by hand (pending -> approved / rejected; the pre-filter puts
+  people / graphics into `filtered`) and used only inside the trainer (dataset builds, train split). Never part of a
+  model package; the detector is unchanged. Details: train-spec section 12.
 - Models: `/data/models/<id>/{model.onnx, best.pt, meta.json}` in its own volume. `GET/DELETE /api/train/models[/{id}]`,
   **`GET /api/train/models/{id}/export`** -> the package (download; `X-Model-Sha256` header). Nothing is "activated" anywhere.
 - Publishing (`app/publish.py`; env `UPDATE_SERVER_URL`, `UPDATE_PUBLISH_KEY`; either empty -> Publish disabled with a hint):

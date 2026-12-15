@@ -21,7 +21,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response, Streamin
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import TRAINER_VERSION, dataset, export, pipeline_api, publish, registry, resources, submissions
+from . import TRAINER_VERSION, dataset, export, library_api, pipeline_api, publish, registry, resources, submissions
 from .store import Store
 from .config import Config
 from .estimate import estimate as do_estimate, load_benchmark
@@ -84,6 +84,7 @@ def create_app(cfg: Config | None = None, worker_cmd=None, web_dir: Path | None 
             return JSONResponse({"error": "cross-site request refused"}, status_code=403)
         return await call_next(request)
     pipeline_api.register(app, cfg, jm, store)
+    library_api.register(app, cfg, jm)                   # background photo library (Backgrounds tab)
 
     def err(code, msg, **extra):
         return JSONResponse({"error": msg, **extra}, status_code=code)

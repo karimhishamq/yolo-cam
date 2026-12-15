@@ -118,3 +118,21 @@ test('thresholdView: Results card "Detection thresholds" (V5 models only)', () =
   const err = L.thresholdView({ classes: ['Pen'], threshold_info: { error: 'RuntimeError: boom' } });
   assert.deepEqual(err.rows, []); assert.match(err.error, /boom/); assert.match(err.error, /Conf slider/);
 });
+
+// ---- Backgrounds tab (V6 photo library) ----
+test('fetchCount clamps to 1..3000, junk -> 1000', () => {
+  assert.equal(L.fetchCount('250'), 250); assert.equal(L.fetchCount(0), 1); assert.equal(L.fetchCount(9999), 3000);
+  assert.equal(L.fetchCount(''), 1000); assert.equal(L.fetchCount('abc'), 1000); assert.equal(L.fetchCount(12.6), 13);
+});
+
+test('library photo helpers', () => {
+  assert.equal(L.toggleState('pending'), 'approved'); assert.equal(L.toggleState('filtered'), 'approved'); assert.equal(L.toggleState('approved'), 'pending');
+  assert.equal(L.photoInfo({ state: 'filtered', reason: 'person (confidence 0.90)', coco: ['person', 'chair'], w: 640, h: 480 }),
+    'Filtered: person (confidence 0.90) · seen: person, chair · 640x480');
+  assert.equal(L.photoInfo({ state: 'pending', note: 'not checked for people (x)' }), 'pending · not checked for people (x)');
+  assert.equal(L.pageText({ total: 0 }), 'No photos');
+  assert.equal(L.pageText({ total: 61, page: 1, pages: 2 }), 'Page 2 of 2 (61 photos)');
+  assert.equal(L.fetchResultText({ added: 980, filtered: 300, skipped: 41, person_check: 'ok' }), 'Added 980 photos for review, 300 filtered, 41 skipped.');
+  assert.match(L.fetchResultText({ added: 1, person_check: 'unavailable: no torch' }), /^Added 1 photo for review\. People check unavailable/);
+  assert.equal(L.jobBadgeText({ type: 'library', state: 'training', progress: { pct_total: 40 } }), 'Fetching photos 40%');
+});

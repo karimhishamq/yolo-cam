@@ -3,7 +3,7 @@
 (function () {
   'use strict';
   var TU = TrainUI, L = TU.L, api = TU.api, h = TU.h, S = TU.S, TC = window.TrainCharts;
-  var DEF = { name: '', imgsz: 480, epochs: 60, batch: 8, patience: 15, freeze: 10, base: 'yolo26n-seg.pt', time_hours: '', workers: 2, copy: 3, bgfrac: 0.1, flip: true, hsv: true, smin: 0.6, smax: 1.4, rot: 15, realistic: true, shadow: 0.35 };
+  var DEF = { name: '', imgsz: 480, epochs: 60, batch: 8, patience: 15, freeze: 10, base: 'yolo26n-seg.pt', time_hours: '', workers: 2, copy: 3, bgfrac: 0.1, flip: true, hsv: true, smin: 0.6, smax: 1.4, rot: 15, realistic: true, shadow: 0.35, libbg: true, libshare: 0.5 };
   function loadSet() { try { return Object.assign({}, DEF, JSON.parse(localStorage.getItem('yc_settings') || '{}')); } catch (e) { return Object.assign({}, DEF); } }
   function saveSet(s) { try { localStorage.setItem('yc_settings', JSON.stringify(s)); } catch (e) { /* ignore */ } }
   var STATE_PILL = { queued: 'info', preparing: 'info', training: 'info', exporting: 'info', done: 'ok', failed: 'bad', cancelled: 'warn', interrupted: 'warn' };
@@ -11,7 +11,8 @@
 
   function augOf(s) {
     return { copy_paste_per_image: +s.copy, bg_only_fraction: +s.bgfrac, flip: !!s.flip, hsv: !!s.hsv, scale_range: [+s.smin, +s.smax], rotate_deg: +s.rot,
-      realistic_paste: s.realistic !== false, shadow_prob: s.shadow === '' || s.shadow == null || !isFinite(+s.shadow) ? 0.35 : +s.shadow };
+      realistic_paste: s.realistic !== false, shadow_prob: s.shadow === '' || s.shadow == null || !isFinite(+s.shadow) ? 0.35 : +s.shadow,
+      library_bg: s.libbg !== false, library_bg_share: s.libshare === '' || s.libshare == null || !isFinite(+s.libshare) ? 0.5 : +s.libshare };
   }
 
   // ====================== TRAIN step ======================
@@ -125,7 +126,8 @@
       field('copy', 'Copy-paste per image', 'number', { min: '0', max: '10' }), field('bgfrac', 'Background-only fraction', 'number', { min: '0', max: '0.5', step: '0.05' }),
       field('smin', 'Scale min', 'number', { min: '0.2', max: '1', step: '0.1' }), field('smax', 'Scale max', 'number', { min: '1', max: '3', step: '0.1' }), field('rot', 'Rotate (deg)', 'number', { min: '0', max: '90' }),
       field('flip', 'Flips', 'checkbox'), field('hsv', 'Colour jitter', 'checkbox'),
-      field('realistic', 'Realistic pasting', 'checkbox'), field('shadow', 'Shadow probability', 'number', { min: '0', max: '1', step: '0.05' })));
+      field('realistic', 'Realistic pasting', 'checkbox'), field('shadow', 'Shadow probability', 'number', { min: '0', max: '1', step: '0.05' }),
+      field('libbg', 'Library backgrounds', 'checkbox'), field('libshare', 'Library share', 'number', { min: '0', max: '1', step: '0.05' })));
     TU.put(prof, advBox);
     if (!set.name) { set.__auto = true; } nameDefault();
     fld.name && fld.name.addEventListener('input', function () { set.__auto = false; });
@@ -154,7 +156,7 @@
     });
     async function launch(res) {
       bar.set(100, 'dataset ready'); var pend = S.pending || {}, set = pend.set || loadSet();
-      txt.textContent = 'Dataset ready (' + res.train_images + ' train / ' + res.val_images + ' validation images). Starting training…';
+      txt.textContent = 'Dataset ready (' + res.train_images + ' train / ' + res.val_images + ' validation images' + (res.library_photos_used ? ', ' + res.library_photos_used + ' library photos' : '') + '). Starting training…';
       try {
         var tj = await api.startTrain({ type: 'train', dataset_id: res.dataset_id, name: String(set.name).slice(0, 60), imgsz: +set.imgsz, epochs: +set.epochs, batch: +set.batch, freeze: +set.freeze, patience: +set.patience, time_hours: set.time_hours === '' || set.time_hours == null ? null : +set.time_hours, workers: +set.workers, base: set.base, force: !!pend.force });
         S.pending = null; S.jobId = tj.id; S.active = tj; TU.persist(); TU.go('train');

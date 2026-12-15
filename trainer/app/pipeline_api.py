@@ -180,4 +180,5 @@ def register(app, cfg, jm, store: Store):
     def storage():
         ds = [{"id": d.name, "bytes": dir_bytes(d)} for d in sorted(cfg.datasets.iterdir()) if d.is_dir() and not d.name.startswith(".")] if cfg.datasets.exists() else []
         return {"free_disk_mb": round(resources.free_disk_mb(cfg.data)), "objects": store.usage(), "datasets": ds,
-                "models_bytes": dir_bytes(cfg.models), "jobs_bytes": dir_bytes(cfg.jobs)}
+                "models_bytes": dir_bytes(cfg.models), "jobs_bytes": dir_bytes(cfg.jobs),
+                "library_bytes": dir_bytes(cfg.data / "library")}

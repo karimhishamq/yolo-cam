@@ -1,6 +1,8 @@
 """Dataset build job body: labels -> YOLO-seg dataset with offline copy-paste augmentation (cv2 + numpy only).
 Validation = original frames of role=val sessions (fallback: time blocks of the train session, with a warning).
-Augmentation applies to TRAIN only; backgrounds / cutouts come only from train-partition frames, never from val."""
+Augmentation applies to TRAIN only; backgrounds / cutouts come only from train-partition frames, never from val.
+Approved photos of the background library (app.library, V6) are used for TRAIN images only (paste backgrounds and
+background-only images); validation stays the customers' own validation frames."""
 import hashlib
 import json
 import shutil
@@ -11,7 +13,7 @@ import cv2
 import numpy as np
 import yaml
 
-from . import augment, dataset, geom
+from . import augment, dataset, geom, library
 from .util import now_iso, read_json, write_json_atomic
 
 DEFAULT_AUG = {"copy_paste_per_image": 3, "bg_only_fraction": 0.1, "flip": True, "hsv": True, "scale_range": [0.6, 1.4],
@@ -19,7 +21,10 @@ DEFAULT_AUG = {"copy_paste_per_image": 3, "bg_only_fraction": 0.1, "flip": True,
                "extra_object_prob": 0.3, "background_sources": ["frames", "generated"], "min_visible": 0.55,
                # realistic pasting (V5): soft feathered edges, partial colour/lighting match to the local background,
                # soft contact shadow. realistic_paste=False reproduces the pre-V5 composites exactly.
-               "realistic_paste": True, "shadow_prob": 0.35, "color_match": 0.6, "feather_px": 4.0}
+               "realistic_paste": True, "shadow_prob": 0.35, "color_match": 0.6, "feather_px": 4.0,
+               # background photo library (V6): approved photos (Backgrounds tab) replace this share of the paste
+               # backgrounds and of the background-only images. No approved photo (or library_bg=False) = the V5 dataset.
+               "library_bg": True, "library_bg_share": 0.5}
 GAP = 3
 
 
@@ -43,7 +48,29 @@ def norm_aug(a):
     out["shadow_prob"] = _num(out["shadow_prob"], DEFAULT_AUG["shadow_prob"], 0.0, 1.0)
     out["color_match"] = _num(out["color_match"], DEFAULT_AUG["color_match"], 0.0, 1.0)
     out["feather_px"] = _num(out["feather_px"], DEFAULT_AUG["feather_px"], 0.0, 8.0)
+    out["library_bg"] = bool(out["library_bg"])
+    out["library_bg_share"] = _num(out["library_bg_share"], DEFAULT_AUG["library_bg_share"], 0.0, 1.0)
     return out
+
+
+def library_pool(cfg, aug, names):
+    """Approved library photos usable for this build (app.library): none when library_bg is off or the share is 0.
+    Photos whose COCO labels are similar to a class being trained are skipped (they may show the object, unlabelled)."""
+    lib = library.Library(cfg.data)
+    if not aug["library_bg"] or aug["library_bg_share"] <= 0:
+        return lib, {"ids": [], "skipped_similar": 0, "approved": 0}
+    return lib, lib.approved(names)
+
+
+def _lib_bg(lib, ids, rl, W, H, used):
+    """One library photo as a W x H background (random crop to the frame aspect + mirror, drawn from `rl`), or None if
+    the file vanished (rejected during the build)."""
+    pid = ids[int(rl.integers(0, len(ids)))]
+    img = lib.load(pid)
+    if img is None:
+        return None
+    used.add(pid)
+    return library.cover(img, W, H, rl)
 
 
 def _num(v, default, lo, hi):
@@ -215,6 +242,11 @@ def run_build(cfg, params, progress=lambda done, total, phase=None: None):
         bgs_all = bgs + synth
     else:
         bgs_all = bgs
+    # library photos: drawn from their own streams ([seed, 7, i] composites, [seed, 8, k] background-only), so every
+    # other draw - and with no usable photo the whole dataset - is the same as without the library (V5)
+    lib, pool = library_pool(cfg, aug, names)
+    lib_ids, lib_share, lib_used = pool["ids"], aug["library_bg_share"], set()
+    n_lib_comp = n_lib_bg = 0
     # ---- 4) augmented composites ----
     sample_every = max(1, n_aug_target // 12)
     samples = []
@@ -234,6 +266,13 @@ def run_build(cfg, params, progress=lambda done, total, phase=None: None):
                 if rng.random() < 0.5:
                     cuts.reverse()
             bg = bgs_all[int(rng.integers(0, len(bgs_all)))]
+            from_lib = False
+            if lib_ids:
+                rl = np.random.default_rng([seed, 7, gi - 1])
+                if rl.random() < lib_share:
+                    lb = _lib_bg(lib, lib_ids, rl, CW, CH, lib_used)
+                    if lb is not None:
+                        bg, from_lib = lb, True
             if rng.random() < 0.3:        # random zoom/crop of the background for variety
                 z = rng.uniform(1.0, 1.4)
                 cw_, ch_ = int(CW / z), int(CH / z)
@@ -249,6 +288,7 @@ def run_build(cfg, params, progress=lambda done, total, phase=None: None):
             out, labels, _ = res
             out, q = augment.finish_image(out, rng, aug)
             save("train", f"a{made:05d}", out, labels, CW, CH, q)
+            n_lib_comp += from_lib
             for c, _p in labels:
                 per_class[names[c]]["train_augmented"] += 1
             if made % sample_every == 0 and len(samples) < 12:
@@ -258,6 +298,12 @@ def run_build(cfg, params, progress=lambda done, total, phase=None: None):
     for k in range(n_bg):
         rng = np.random.default_rng([seed, 5, k])
         bg = bgs_all[int(rng.integers(0, len(bgs_all)))]
+        if lib_ids:
+            rl = np.random.default_rng([seed, 8, k])
+            if rl.random() < lib_share:
+                lb = _lib_bg(lib, lib_ids, rl, CW, CH, lib_used)
+                if lb is not None:
+                    bg, n_lib_bg = lb, n_lib_bg + 1
         out, q = augment.finish_image(bg, rng, aug)
         save("train", f"b{k:05d}", out, [], CW, CH, q)
         done += 1
@@ -286,7 +332,11 @@ def run_build(cfg, params, progress=lambda done, total, phase=None: None):
              "settings": {"augmentation": aug, "val_policy": policy, "seed": seed, "imgsz": imgsz, "work_long_side": work},
              "counts": {**{k: counts[k] for k in ("train_images", "val_images", "train_background", "val_background")},
                         "per_class": per_class, "augmented_images": made, "augmented_skipped": skipped,
-                        "original_train_images": n_orig, "frame_backgrounds": n_frame_bgs},
+                        "original_train_images": n_orig, "frame_backgrounds": n_frame_bgs,
+                        "library": {"photos_used": len(lib_used), "composites": n_lib_comp, "background_only": n_lib_bg,
+                                    "available": len(lib_ids), "approved": pool["approved"],
+                                    "skipped_similar": pool["skipped_similar"]}},
+             "library_photos_used": len(lib_used),
              "train_images": counts["train_images"], "val_images": counts["val_images"],
              "val_basis": {names[p["cls"]]: p["basis"] for p in parts},     # per class: separate validation session or held-out frames
              "warnings": warnings + rep["warnings"], "validator": {"ok": rep["ok"], "errors": rep["errors"]},

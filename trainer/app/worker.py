@@ -1,4 +1,4 @@
-"""Heavy-job subprocess entry: python -m app.worker {train|benchmark|bench-one|dataset} <job_dir> [--resume]
+"""Heavy-job subprocess entry: python -m app.worker {train|benchmark|bench-one|dataset|library} <job_dir> [--resume]
 Emits JSON-line events on stdout prefixed with '@@EV '. The only module that imports torch/ultralytics."""
 import csv
 import json
@@ -294,7 +294,39 @@ def run_dataset(jdir: Path):
         emit(ev="error", message=str(e))
         sys.exit(2)
     emit(ev="done", result={"dataset_id": b["id"], "counts": b["counts"], "train_images": b["train_images"],
-                            "val_images": b["val_images"], "warnings": b["warnings"], "seconds": b["seconds"]})
+                            "val_images": b["val_images"], "warnings": b["warnings"], "seconds": b["seconds"],
+                            "library_photos_used": b.get("library_photos_used", 0)})
+
+
+def run_library(jdir: Path):
+    """Fetch background photos into the library (app.libfetch). The COCO person/label check uses the baked-in
+    yolo26n-seg.pt; if it cannot be loaded the photos still arrive, as pending with a note (never approved)."""
+    from . import libfetch
+    from .library import Library
+    cfg = Config.from_env()
+    p = read_json(jdir / "params.json")
+    count = int(min(max(int(p.get("count") or 1000), 1), 3000))
+    emit(ev="state", state="preparing", phase="loading the person detector")
+    detector, derr = None, None
+    try:
+        _setup(cfg)
+        detector = libfetch.yolo_coco_detector(cfg.weights / "yolo26n-seg.pt")
+    except Exception as e:  # noqa: BLE001
+        derr = f"{type(e).__name__}: {e}"[:200]
+        print("person detector unavailable:", derr, flush=True)
+    last = {"t": 0.0}
+
+    def prog(d, t, ph):
+        now = time.time()
+        if now - last["t"] > 0.4 or d >= t:
+            last["t"] = now
+            emit(ev="progress", done=d, total=t, phase=ph)
+    try:
+        st = libfetch.run_fetch(Library(cfg.data), count, libfetch.HttpTransport(), detector, derr, prog)
+    except libfetch.TransportError as e:
+        emit(ev="error", message=str(e))
+        sys.exit(2)
+    emit(ev="done", result=st)
 
 
 def main(argv):
@@ -305,6 +337,8 @@ def main(argv):
         run_benchmark(jdir)
     elif kind == "dataset":
         run_dataset(jdir)
+    elif kind == "library":
+        run_library(jdir)
     elif kind == "bench-one":
         run_bench_one(jdir, int(argv[3]), int(argv[4]))
     else:

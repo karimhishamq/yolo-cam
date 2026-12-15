@@ -47,7 +47,12 @@
     publish: function (id, body) { return req('POST', '/models/' + encodeURIComponent(id) + '/publish', body); },
     releases: function () { return req('GET', '/publish/releases'); },
     unpublish: function (key, rel) { return req('DELETE', '/publish/releases/' + encodeURIComponent(key) + '/' + encodeURIComponent(rel)); },
-    clients: function () { return req('GET', '/publish/clients'); }
+    clients: function () { return req('GET', '/publish/clients'); },
+    library: function () { return req('GET', '/library'); },
+    libraryPhotos: function (state, page, per) { return req('GET', '/library/photos?state=' + encodeURIComponent(state || 'all') + '&page=' + (page || 0) + '&per_page=' + (per || 60)); },
+    libraryReview: function (ids, state) { return req('POST', '/library/review', { ids: ids, state: state }); },
+    libraryFetch: function (count) { return req('POST', '/library/fetch', { count: count }); },
+    libraryRejectFiltered: function () { return req('POST', '/library/reject-filtered'); }
   };
 
   // Live job updates: SSE with automatic fallback to polling. cb(job|null, err). Returns {close}.

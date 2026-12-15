@@ -178,3 +178,46 @@ Details: [architecture.md](architecture.md) (detector teach API, submission form
 - **Trainer** = Objects (imported, read-only) / Train / Results. `app/submissions.py` imports submissions (poll `SUBMISSIONS_POLL_S`, default 60 s, + `POST /api/train/submissions/check`), converts them into `objects/<oid>/` (object.json gains `customer`, `class_name`, `submission_id`, `received`; labels keep status auto|accepted) and deletes them on the update server. Imported objects get a unique name (pen, pen2, pen3...; the typed name is kept as `taught_name`). `dsbuild` is unchanged except class names (repeats numbered the same way, as a safety net); `build.json` gains `customers`. Trainer object routes: `GET /objects`, `GET|DELETE /objects/{oid}`, read-only `.../sessions/{sid}`, frames, thumbs, preview, labels. No camera, no SAM, no `select`/`propagate` jobs in the trainer.
 - Training is started by hand; Publish is unchanged (its customers field is prefilled from the dataset's `customers`).
 
+## 12. Background photo library (V6)
+Code: `trainer/app/{library,libfetch,library_api}.py`, `dsbuild.py`, `worker.py` (kind `library`), UI `web/train-library.js` (tab
+**Backgrounds**, `#backgrounds`). Light process: no torch in the API; the COCO check runs in the worker.
+- **Source**: [madebyollin/megalith-10m](https://huggingface.co/datasets/madebyollin/megalith-10m) (~9.58 M rows; columns
+  `url` (Flickr 500 px), `url_highres` (1024 px, `_b`), `url_source` (Flickr page); config `default`, split `megalith`),
+  read through `https://datasets-server.huggingface.co/{info,rows}` (JSON; no parquet / new library). Random offsets, 20
+  rows each. Licence: photos labelled CC0 1.0 or Public Domain Mark on Flickr - the label is the uploader's; it can be
+  wrong. Company-only data; legal check before selling models trained with it.
+- **Volume**: `library/index.json` `{version, photos: {id: {id, state, reason, note, added, reviewed, source, url, page,
+  licence, w, h, bytes, hash, coco, person, checked}}, seen: [ids]}`, `library/photos/<id>.jpg` (long side <= 640, q85),
+  `library/thumbs/<id>.jpg` (<= 240). id = sha1(Flickr page)[:16]. Index changes: lock file (`library/.lock`, O_EXCL,
+  stale after 60 s) + atomic replace (API process and fetch worker both write). `GET /storage` has `library_bytes`.
+- **States**: `pending` (every new photo; never approved automatically), `approved`, `rejected` (files deleted, record +
+  hash kept: never fetched again), `filtered` (pre-filter reason; files kept, can be approved by hand).
+- **Fetch job** (`POST /api/train/library/fetch {count: 1..3000, default 1000}` -> 201 job type `library`; one job at a time;
+  cancel = the normal job cancel; photos already committed stay). Per candidate: download `url_highres` (fallback `url`),
+  `https://*.staticflickr.com` only (a redirect elsewhere = deleted photo), timeout 20 s, cap 15 MB, 2 tries (network / 429
+  / 5xx), <= 4 downloads at a time; JPEG/PNG magic + full decode (cv2); original short side >= 320 and aspect <= 2;
+  average-hash near-duplicate (<= 4 bits) against every library photo -> skipped (id remembered in `seen`, except network
+  errors). Then `black and white` (mean saturation < 12), `few colours` (< 150 15-bit colours at 160 px), `large flat
+  areas` (> 40% of pixels with 3x3 range <= 1), `text-like` (Canny density > 0.1 and two grey levels > 50%) -> filtered.
+  COCO check (`yolo26n-seg.pt` from `/weights`, conf 0.15, 640): a person at conf >= 0.35, or >= 0.15 covering >= 5% of the
+  photo -> filtered `person (confidence x)`; labels at conf >= 0.3 are stored in `coco`. If the detector cannot load or
+  fails, photos stay `pending` with `note: "not checked for people (...)"` (`checked: false`) - the page counts them.
+  Stops after `count` new pending photos or `count*4+40` candidates. Progress: `progress {done: added, total: count}`;
+  result `{added, filtered, skipped, skip_reasons, candidates, download_errors, unchecked, person_check, library}`.
+- **API** (`/api/train/library`): `GET` -> `{counts: {pending, approved, rejected, filtered, unchecked}, bytes, active_job}`;
+  `GET /photos?state=pending|approved|filtered|rejected|all&page=&per_page=60` (newest first; `all` = without rejected);
+  `GET /photos/{id}/thumb.jpg|photo.jpg` (`Cache-Control: private, max-age=86400`); `POST /review {ids <= 500, state:
+  pending|approved|rejected}` -> `{changed, skipped, missing, counts}`; `POST /reject-filtered`; `POST /fetch`. POSTs:
+  same-origin rule.
+- **Dataset build**: `augmentation.library_bg` (bool, default true) and `library_bg_share` (0..1, default 0.5; saved settings
+  without them get the defaults). Approved photos only, sorted by id, minus photos whose `coco` labels match a class being
+  trained (case-insensitive word match after dropping trailing digits, plus `library.SYNONYMS`: cup/mug, cell
+  phone/phone/smartphone, mouse, bottle/flask, keyboard, scissors, book/notebook, laptop, remote, tv/monitor, ...). For
+  composite i a library photo replaces the frame/generated background with probability `library_bg_share`, drawn from its
+  own stream `[seed, 7, i]` (random crop to the frame aspect + mirror); background-only image k likewise with `[seed, 8, k]`.
+  Every other draw is unchanged: placements and labels are the same as without the library, and with no usable photo
+  (none approved, `library_bg:false` or share 0) the dataset is byte-identical to V5 (tested; also compared against the
+  V5 code). Library photos are used for TRAIN images only (validation = the customers' validation frames). `build.json`:
+  `library_photos_used` and `counts.library {photos_used, composites, background_only, available, approved,
+  skipped_similar}`.
+

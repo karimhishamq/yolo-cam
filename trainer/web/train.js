@@ -1,6 +1,8 @@
-/* Trainer UI shell: section tabs "Train" / "System updates" (hash #updates, like the detector's tabs), the Train section's
+/* Trainer UI shell: section tabs "Train" / "Backgrounds" (hash #backgrounds) / "System updates" (hash #updates, like the
+   detector's tabs), the Train section's
    three pages (Objects, Train, Results), state restore, global job poller + tab-bar badge, Objects page.
-   Train and Results live in train-train.js; System updates in system.js (opened / closed through the 'yc:system' event).
+   Train and Results live in train-train.js; Backgrounds in train-library.js ('yc:library' event); System updates in
+   system.js (opened / closed through the 'yc:system' event).
    Objects are taught by customers in their detector and arrive through the update server; the trainer has no camera and
    no labelling. */
 (function () {
@@ -47,22 +49,26 @@
   }
   TU.render = render;
 
-  // ---- sections: Train / System updates (System updates stops nothing; switching the trainer version there restarts it) ----
+  // ---- sections: Train / Backgrounds / System updates (System updates stops nothing; switching the trainer version there restarts it) ----
   var tabTrain = document.getElementById('tabTrain'), tabSystem = document.getElementById('tabSystem'), viewSystem = document.getElementById('viewSystem');
-  function sectionOf(hash) { return hash === '#updates' ? 'updates' : 'train'; }
+  var tabLib = document.getElementById('tabLibrary'), viewLib = document.getElementById('viewLibrary');
+  var SECTIONS = { train: [tabTrain, root, ''], backgrounds: [tabLib, viewLib, '#backgrounds'], updates: [tabSystem, viewSystem, '#updates'] };
+  function sectionOf(hash) { return hash === '#updates' ? 'updates' : hash === '#backgrounds' ? 'backgrounds' : 'train'; }
   function showSection(name) {
-    var train = name !== 'updates', was = visible;
-    tabTrain.setAttribute('aria-selected', String(train)); tabSystem.setAttribute('aria-selected', String(!train));
-    root.hidden = !train; viewSystem.hidden = train;
-    var hash = train ? '' : '#updates';
+    if (!SECTIONS[name]) name = 'train';
+    var train = name === 'train', was = visible;
+    Object.keys(SECTIONS).forEach(function (k) { SECTIONS[k][0].setAttribute('aria-selected', String(k === name)); SECTIONS[k][1].hidden = k !== name; });
+    var hash = SECTIONS[name][2];
     if (location.hash !== hash) history.replaceState(null, '', hash || location.pathname + location.search);
     visible = train;
     if (!train && was && cleanup) { try { cleanup(); } catch (e) { /* ignore */ } cleanup = null; }   // stop the page's timers / streams
     if (train && !was) render();
-    window.dispatchEvent(new CustomEvent('yc:system', { detail: { open: !train } }));
+    window.dispatchEvent(new CustomEvent('yc:system', { detail: { open: name === 'updates' } }));
+    window.dispatchEvent(new CustomEvent('yc:library', { detail: { open: name === 'backgrounds' } }));
   }
   TU.showSection = showSection;
   tabTrain.onclick = function () { showSection('train'); };
+  tabLib.onclick = function () { showSection('backgrounds'); };
   tabSystem.onclick = function () { showSection('updates'); };
   window.addEventListener('hashchange', function () { showSection(sectionOf(location.hash)); });
 
@@ -89,7 +95,11 @@
     }
     pollT = setTimeout(poll, visible ? 3000 : 5000);
   }
-  badge.onclick = function () { if (S.active) { if (!visible) showSection('train'); TU.go('train'); } };
+  badge.onclick = function () {
+    if (!S.active) return;
+    if (S.active.type === 'library') { showSection('backgrounds'); return; }
+    if (!visible) showSection('train'); TU.go('train');
+  };
 
   // ---- Objects page: objects received from customers ----
   // one compact row per object (first sample as a small picture); "Show frames" opens the full strip, loaded only then
@@ -171,9 +181,13 @@
     return function () { dead = true; clearTimeout(watchT); };
   } };
 
-  if (sectionOf(location.hash) === 'updates') { visible = false; root.hidden = true; viewSystem.hidden = false; tabTrain.setAttribute('aria-selected', 'false'); tabSystem.setAttribute('aria-selected', 'true'); }
+  var first = sectionOf(location.hash);
+  if (first !== 'train') { visible = false; Object.keys(SECTIONS).forEach(function (k) { SECTIONS[k][0].setAttribute('aria-selected', String(k === first)); SECTIONS[k][1].hidden = k !== first; }); }
   else render();
   poll();
-  // system.js is loaded after this file: tell it whether its section is open
-  document.addEventListener('DOMContentLoaded', function () { if (!visible) window.dispatchEvent(new CustomEvent('yc:system', { detail: { open: true } })); });
+  // train-library.js and system.js are loaded after this file: tell them whether their section is open
+  document.addEventListener('DOMContentLoaded', function () {
+    if (first === 'updates') window.dispatchEvent(new CustomEvent('yc:system', { detail: { open: true } }));
+    if (first === 'backgrounds') window.dispatchEvent(new CustomEvent('yc:library', { detail: { open: true } }));
+  });
 })();

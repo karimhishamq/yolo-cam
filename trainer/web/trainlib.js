@@ -42,7 +42,7 @@
   function clampPct(p) { return p == null || !isFinite(p) ? 0 : Math.max(0, Math.min(100, p)); }
 
   // ---- jobs ----
-  var JOB_LABEL = { train: 'Training', dataset: 'Building dataset', benchmark: 'Benchmark' };
+  var JOB_LABEL = { train: 'Training', dataset: 'Building dataset', benchmark: 'Benchmark', library: 'Fetching photos' };
   function jobBadgeText(job) {
     if (!job || !isActive(job.state)) return '';
     var p = job.progress || {}, parts = [(JOB_LABEL[job.type] || job.type) + ' ' + fmtPct(p.pct_total)];
@@ -213,7 +213,40 @@
     return { rows: rows, error: '', note: held ? HELD_OUT_NOTE : '' };
   }
 
-  return { thresholdView: thresholdView, esc: esc, isActive: isActive, fmtDur: fmtDur, fmtEta: fmtEta, fmtBytes: fmtBytes, fmtPct: fmtPct, fmtDate: fmtDate, fmtCheckTime: fmtCheckTime, clampPct: clampPct, jobBadgeText: jobBadgeText,
+  // ---- Backgrounds tab (photo library) ----
+  // "Fetch photos" count: whole number 1..3000; empty / junk -> 1000
+  function fetchCount(v) {
+    var n = Math.round(+v);
+    if (v === '' || v == null || !isFinite(n)) return 1000;
+    return Math.max(1, Math.min(3000, n));
+  }
+  // clicking a picture: approve it, or take an approval back (rejecting is its own button: it deletes the file)
+  function toggleState(state) { return state === 'approved' ? 'pending' : 'approved'; }
+  // tooltip / caption of one library photo
+  function photoInfo(p) {
+    if (!p) return '';
+    var parts = [p.state === 'filtered' && p.reason ? 'Filtered: ' + p.reason : p.state];
+    if (p.note) parts.push(p.note);
+    if (p.coco && p.coco.length) parts.push('seen: ' + p.coco.join(', '));
+    if (p.w && p.h) parts.push(p.w + 'x' + p.h);
+    return parts.join(' · ');
+  }
+  function pageText(r) {
+    if (!r || !r.total) return 'No photos';
+    return 'Page ' + (r.page + 1) + ' of ' + r.pages + ' (' + r.total + ' photo' + (r.total === 1 ? '' : 's') + ')';
+  }
+  // final result of a fetch job -> one line
+  function fetchResultText(res) {
+    if (!res) return '';
+    var t = 'Added ' + (res.added || 0) + ' photo' + (res.added === 1 ? '' : 's') + ' for review';
+    if (res.filtered) t += ', ' + res.filtered + ' filtered';
+    if (res.skipped) t += ', ' + res.skipped + ' skipped';
+    t += '.';
+    if (res.person_check && res.person_check !== 'ok') t += ' People check ' + res.person_check + ' - look at every photo carefully.';
+    return t;
+  }
+
+  return { fetchCount: fetchCount, toggleState: toggleState, photoInfo: photoInfo, pageText: pageText, fetchResultText: fetchResultText, thresholdView: thresholdView, esc: esc, isActive: isActive, fmtDur: fmtDur, fmtEta: fmtEta, fmtBytes: fmtBytes, fmtPct: fmtPct, fmtDate: fmtDate, fmtCheckTime: fmtCheckTime, clampPct: clampPct, jobBadgeText: jobBadgeText,
     pickActiveJob: pickActiveJob, pickTrainJob: pickTrainJob, parseJobEvent: parseJobEvent, parseSSE: parseSSE, speedVsEstimate: speedVsEstimate, chartSeries: chartSeries,
     trainSession: trainSession, valSession: valSession, objectStatus: objectStatus, sessionSummary: sessionSummary, objectLabel: objectLabel,
     labelledFrames: labelledFrames, isReady: isReady, approxTrainImages: approxTrainImages, approxValImages: approxValImages,
