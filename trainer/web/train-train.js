@@ -341,15 +341,18 @@
       if (dead) return; var ms = r.models || [];
       top.textContent = '';
       var cur = ms.filter(function (m) { return m.id === sel; })[0] || ms[0];
-      if (cur) { var idx = ms.indexOf(cur), prev = ms[idx + 1] || null; TU.put(top, metricsCard(cur, prev)); }
+      // compare only with an OLDER model of the same objects (same class list): comparing a cup model with a pen model means nothing
+      var sameObjs = function (a, b) { return (a.classes || []).slice().sort().join('\n').toLowerCase() === (b.classes || []).slice().sort().join('\n').toLowerCase(); };
+      if (cur) { var prev = ms.slice(ms.indexOf(cur) + 1).filter(function (m) { return sameObjs(m, cur); })[0] || null; TU.put(top, metricsCard(cur, prev)); }
       list.textContent = '';
       if (!ms.length) { TU.put(list, h('div', { class: 'card muted', text: 'No trained models yet.' }), h('button', { class: 'btn pri', onclick: function () { TU.go('objects'); } }, 'Go to objects')); renderPublishing(pubBox, pub); return; }
       TU.put(list, h('div', { class: 'card' }, h('h3', { text: 'Model versions' }), h('table', { class: 't', id: 'modelsTbl' },
         h('thead', null, h('tr', null, ['Name', 'Created', 'mAP50 (mask)', 'Size', 'Input', 'Classes', ''].map(function (x) { return h('th', { text: x }); }))),
         h('tbody', null, ms.map(function (m) {
           var map = metricVal(m.metrics, 'mAP50_mask'); if (map == null) map = metricVal(m.metrics, 'mAP50_box');
-          return h('tr', { 'data-mid': m.id }, h('td', null, h('b', { text: m.name })), h('td', { text: (m.created || '').replace('T', ' ').slice(0, 16) }), h('td', { text: f2(map) }), h('td', { text: L.fmtBytes(m.onnx_bytes) }), h('td', { text: m.imgsz + ' px' }), h('td', { text: (m.classes || []).join(', ') }),
-            h('td', null, h('div', { class: 'row' }, h('a', { class: 'btn pri sm exp', href: api.exportUrl(m.id), download: '', title: 'Download the model package (.zip) to install on a detector', onclick: function () { TU.toast('Exporting "' + m.name + '"… the download starts in a moment.'); } }, 'Export'),
+          return h('tr', { 'data-mid': m.id, class: cur && m.id === cur.id ? 'selrow' : null }, h('td', null, h('b', { text: m.name })), h('td', { text: (m.created || '').replace('T', ' ').slice(0, 16) }), h('td', { text: f2(map) }), h('td', { text: L.fmtBytes(m.onnx_bytes) }), h('td', { text: m.imgsz + ' px' }), h('td', { text: (m.classes || []).join(', ') }),
+            h('td', null, h('div', { class: 'row' }, h('button', { class: 'btn sm res', disabled: !!(cur && m.id === cur.id), title: cur && m.id === cur.id ? 'Shown above' : 'Show this model\'s scores above', onclick: function () { S.resultModel = m.id; TU.persist(); TU.render(); window.scrollTo(0, 0); } }, cur && m.id === cur.id ? 'Shown' : 'Results'),
+              h('a', { class: 'btn pri sm exp', href: api.exportUrl(m.id), download: '', title: 'Download the model package (.zip) to install on a detector', onclick: function () { TU.toast('Exporting "' + m.name + '"… the download starts in a moment.'); } }, 'Export'),
               h('button', { class: 'btn sm pub', disabled: !(pub && pub.enabled), title: pub && pub.enabled ? 'Publish this model to the update server (customers are offered it)' : (pub && pub.hint) || '', onclick: async function () {
                 var rel = await publishDlg(m, known);
                 if (rel) { TU.toast('Published "' + m.name + '" as ' + rel.key + ' release ' + rel.release + '.' + (rel.warnings && rel.warnings.length ? ' ' + rel.warnings.join(' ') : ''), 7000); if (!dead) renderPublishing(pubBox, pub); }

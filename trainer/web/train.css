@@ -49,3 +49,6 @@ a.btn{text-decoration:none;display:inline-block}a.btn:not(.pri){color:#1b1f24}
 .card.orow{padding:8px 14px;margin:0 0 8px}
 .othumb{width:72px;height:54px;object-fit:cover;border-radius:4px;background:#e4e8ee;display:block;flex:0 0 72px}
 .stickybar{position:sticky;bottom:-40px;z-index:5;margin:6px 0 -40px;padding:10px 0 50px;background:linear-gradient(#f2f4f700,#f2f4f7 12px)}   /* -40px: #viewTrain bottom padding (sticky stops at the padding edge) */
+
+/* Results page: the model whose scores are shown in the card above */
+#modelsTbl tr.selrow td { background: #eef4ff; }
