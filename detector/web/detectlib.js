@@ -27,6 +27,27 @@
     if (isCoco(current) || ids.indexOf(current) >= 0) return { model: current, fellBack: false };
     return { model: 'fast', fellBack: true };
   }
+  // ---- per-object confidence thresholds (custom models from a V5 trainer: model.thresholds = {class name: 0..1}) ----
+  var DEFAULT_CONF = 0.35;   // the Conf slider's default: the computed thresholds apply exactly there
+  function num(v) { return typeof v === 'number' && isFinite(v); }
+  function hasThresholds(m) {
+    var t = m && m.kind === 'custom' && m.thresholds;
+    return !!t && typeof t === 'object' && (m.classes || []).some(function (n) { return num(t[n]); });
+  }
+  // effective threshold per class id at Conf slider `slider` (same formula as the detector: t + slider - 0.35, clamped
+  // to 0.05..0.95; classes without a value use the slider), or null for COCO / models without thresholds
+  function classThresholds(m, slider) {
+    if (!hasThresholds(m)) return null;
+    return (m.classes || []).map(function (n) { var t = m.thresholds[n]; return num(t) ? Math.min(Math.max(t + slider - DEFAULT_CONF, 0.05), 0.95) : slider; });
+  }
+  // note next to the Conf slider: "Auto per object (Pen 0.52, Mouse 0.31) · slider shifts all" ('' = no note)
+  function thresholdNote(m, max) {
+    if (!hasThresholds(m)) return '';
+    max = max || 4;
+    var items = (m.classes || []).filter(function (n) { return num(m.thresholds[n]); }).map(function (n) { return n + ' ' + m.thresholds[n].toFixed(2); });
+    var more = items.length > max ? ', +' + (items.length - max) + ' more' : '';
+    return 'Auto per object (' + items.slice(0, max).join(', ') + more + ') · slider shifts all';
+  }
   function find(resp, id) { return ((resp && resp.models) || []).filter(function (m) { return m.id === id; })[0] || null; }
   // stats line: "custom: bottle" for custom replies, the COCO key otherwise
   function replyLabel(resp, reply) {
@@ -82,5 +103,5 @@
     return e ? String(e) : 'Update failed (HTTP ' + status + ').';
   }
   return { fmtBytes: fmtBytes, updateItems: updateItems, versionRows: versionRows, switchPrompt: switchPrompt, updateError: updateError,
-    isCoco: isCoco, excludeFor: excludeFor, modelOptions: modelOptions, reconcile: reconcile, find: find, replyLabel: replyLabel, importError: importError };
+    isCoco: isCoco, excludeFor: excludeFor, hasThresholds: hasThresholds, classThresholds: classThresholds, thresholdNote: thresholdNote, modelOptions: modelOptions, reconcile: reconcile, find: find, replyLabel: replyLabel, importError: importError };
 });

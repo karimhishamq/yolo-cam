@@ -163,11 +163,104 @@ def _distractor(canvas, pool, rng, ref_size):
     return full
 
 
-def compose(bg, cutouts, rng, aug, bg_pool=None, min_vis=0.55, tries=6):
+# ---------------- realistic pasting (V5) ----------------
+def feather_alpha(alpha, width):
+    """Soft edge for a pasted object: the alpha is Gaussian-blurred (sigma = width/2) and the result may only LOWER it
+    (min with the original). The edge ramp therefore grows inward by ~width px and never reaches further out than the
+    original paste, so no source-frame background leaks in as a halo. The label polygon is unaffected."""
+    a = np.asarray(alpha, np.float32)
+    if width <= 0 or not (a > 0).any():
+        return a
+    ys, xs = np.nonzero(a > 0)
+    pad = int(math.ceil(2 * width)) + 2
+    y0, y1 = max(0, ys.min() - pad), min(a.shape[0], ys.max() + pad + 1)
+    x0, x1 = max(0, xs.min() - pad), min(a.shape[1], xs.max() + pad + 1)
+    roi = a[y0:y1, x0:x1]
+    out = a.copy()
+    out[y0:y1, x0:x1] = np.minimum(roi, cv2.GaussianBlur(roi, (0, 0), width / 2))
+    return out
+
+
+def region_box(cx, cy, hw, hh, W, H, grow=1.6):
+    """Background region around a paste location (the object's box grown by `grow`), clipped: (x0, y0, x1, y1)."""
+    x0, x1 = int(max(0, cx - hw * grow)), int(min(W, cx + hw * grow))
+    y0, y1 = int(max(0, cy - hh * grow)), int(min(H, cy + hh * grow))
+    return x0, y0, max(x1, x0 + 1), max(y1, y0 + 1)
+
+
+def match_colors(rgb, obj_mask, ref, strength, max_shift=(35.0, 12.0, 12.0), std_range=(0.7, 1.4)):
+    """Move the object's LAB mean/std a fraction `strength` toward the reference (local background) statistics.
+    Lighting/colour cast only: mean shifts are capped (L 35, a/b 12 of 255) and contrast changes stay within std_range,
+    so a white pen on a dark table gets darker, but never turns into the table."""
+    if strength <= 0 or obj_mask.sum() < 16 or ref.size < 48:
+        return rgb
+    lab = cv2.cvtColor(rgb, cv2.COLOR_BGR2LAB).astype(np.float32)
+    rl = cv2.cvtColor(np.ascontiguousarray(ref), cv2.COLOR_BGR2LAB).reshape(-1, 3).astype(np.float32)
+    px = lab[obj_mask > 0]
+    mo, so = px.mean(0), px.std(0) + 1e-3
+    mb, sb = rl.mean(0), rl.std(0) + 1e-3
+    shift = np.clip(strength * (mb - mo), -np.asarray(max_shift), np.asarray(max_shift))
+    ratio = np.clip(1 + strength * (sb / so - 1), *std_range)
+    ratio[1:] = np.clip(ratio[1:], 0.85, 1.15)                 # colour channels: keep the object's own saturation
+    lab = (lab - mo) * ratio + mo + shift
+    return cv2.cvtColor(np.clip(lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
+
+
+def cast_shadow(canvas, mask, rng, opacity=None):
+    """Darken a blurred, squashed, slightly offset copy of the object mask (soft contact shadow) on a float canvas, in place.
+    Returns the shadow alpha (HxW float) so callers/tests can see where it fell."""
+    H, W = mask.shape
+    ys, xs = np.nonzero(mask)
+    if len(ys) < 16:
+        return np.zeros((H, W), np.float32)
+    size = math.sqrt(len(ys))
+    bottom = float(ys.max())
+    sy = rng.uniform(0.55, 0.9)                                # squash toward the object's bottom edge
+    shear = rng.uniform(-0.35, 0.35)
+    dx = rng.uniform(-0.12, 0.12) * size
+    dy = rng.uniform(0.03, 0.12) * size
+    A = np.float32([[1, shear * sy, dx - shear * sy * bottom], [0, sy, bottom * (1 - sy) + dy]])
+    sh = cv2.warpAffine(mask.astype(np.float32), A, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+    sh = cv2.GaussianBlur(sh, (0, 0), max(1.0, rng.uniform(0.04, 0.1) * size))
+    op = rng.uniform(0.15, 0.4) if opacity is None else opacity
+    sh = np.clip(sh, 0, 1) * op
+    canvas *= (1 - sh)[..., None]
+    return sh
+
+
+def _realistic_layer(canvas, cut, rgb_in, rng_fx, aug, s, ang, flip, cx, cy, hw, hh):
+    """Realistic version of one paste: colour match (before the HSV jitter, done by the caller via rgb_in(...)), shadow,
+    feathered alpha. Returns (rgb_full, alpha, mask, poly_t) like place()."""
+    H, W = canvas.shape[:2]
+    rgb = cut["rgb"]
+    cm = float(aug.get("color_match", 0.6))
+    if cm > 0:
+        x0, y0, x1, y1 = region_box(cx, cy, hw, hh, W, H)
+        ref = np.clip(canvas[y0:y1, x0:x1], 0, 255).astype(np.uint8)
+        rgb = match_colors(rgb, cut["mask"], ref, cm * rng_fx.uniform(0.5, 1.0))
+    rgb = rgb_in(rgb)                                          # the existing colour jitter (main rng: same draws as before)
+    rgb_full, alpha, mask, poly_t = place({**cut, "rgb": rgb}, (W, H), s, ang, flip, cx, cy)
+    if rng_fx.random() < float(aug.get("shadow_prob", 0.35)):
+        cast_shadow(canvas, mask, rng_fx)
+    fp = float(aug.get("feather_px", 4.0))
+    if fp > 0 and mask.any():
+        size = math.sqrt(float(mask.sum()))
+        width = max(1.0, fp * min(1.0, max(0.25, size / 80.0)) * rng_fx.uniform(0.6, 1.0))
+        alpha = feather_alpha(alpha, width)
+    return rgb_full, alpha, mask, poly_t
+
+
+def compose(bg, cutouts, rng, aug, bg_pool=None, min_vis=0.55, tries=6, rng_fx=None):
     """Paste cutouts (list of dicts with 'cut' and 'cls') onto bg with random transforms.
-    Returns (image uint8, labels [(cls, polygon_px)], info) or None if no valid placement."""
+    Returns (image uint8, labels [(cls, polygon_px)], info) or None if no valid placement.
+    aug["realistic_paste"] (default off for raw dicts; norm_aug turns it on): feathered edges, colour/lighting match and
+    a soft shadow, drawn from `rng_fx` (default: a stream split off `rng`), so placements/labels drawn from `rng` stay the
+    same as without it. Labels always come from the (unfeathered) object mask, as before."""
     H, W = bg.shape[:2]
     lo, hi = aug["scale_range"]
+    real = bool(aug.get("realistic_paste", False))
+    if real and rng_fx is None:
+        rng_fx = np.random.default_rng(int(rng.integers(0, 2 ** 63 - 1)))
     for _ in range(tries):
         canvas = bg.astype(np.float32).copy()
         layers = []
@@ -184,8 +277,12 @@ def compose(bg, cutouts, rng, aug, bg_pool=None, min_vis=0.55, tries=6):
             hw, hh = cw * s * 0.5 * 1.15, ch * s * 0.5 * 1.15
             cx = rng.uniform(min(hw * 0.8, W / 2), max(W - hw * 0.8, W / 2))
             cy = rng.uniform(min(hh * 0.8, H / 2), max(H - hh * 0.8, H / 2))
-            rgb = jitter_colors(cut["rgb"], rng, hsv=aug["hsv"])
-            rgb_full, alpha, mask, poly_t = place({**cut, "rgb": rgb}, (W, H), s, ang, flip, cx, cy)
+            if real:
+                rgb_full, alpha, mask, poly_t = _realistic_layer(canvas, cut, lambda x: jitter_colors(x, rng, hsv=aug["hsv"]), rng_fx,
+                                                                 aug, s, ang, flip, cx, cy, hw, hh)
+            else:
+                rgb = jitter_colors(cut["rgb"], rng, hsv=aug["hsv"])
+                rgb_full, alpha, mask, poly_t = place({**cut, "rgb": rgb}, (W, H), s, ang, flip, cx, cy)
             canvas = canvas * (1 - alpha[..., None]) + rgb_full.astype(np.float32) * alpha[..., None]
             layers.append({"mask": mask, "poly": poly_t, "cls": c["cls"], "area": geom.poly_area(poly_t)})
         img = np.clip(canvas, 0, 255).astype(np.uint8)

@@ -220,3 +220,12 @@ def test_clients_recorded(client, settings):
     assert c["customer"] == "custA" and c["detector_version"] == "V3" and c["last_seen"].endswith("Z") and c["checks"] == 2
     assert c["installed"] == [{"key": "pen-mouse", "release": 2, "model_id": "m0", "version": "u"}] and c["ip"]
     assert sorted(os.listdir(settings.data / "clients")) == ["custA.json"]
+
+
+def test_publish_accepts_v5_manifest_with_per_object_thresholds(client, settings):
+    """Trainer V5 adds optional top-level 'thresholds' / 'threshold_info' to the manifest: stored and served byte-identical."""
+    z = package("m20261215-120000-pen-mouse", thresholds={"pen": 0.52, "mouse": 0.31},
+                threshold_info={"basis": "held_out_frames", "classes": {"pen": {"threshold": 0.52, "status": "ok"}}})
+    r = publish(client, z)
+    assert r.status_code == 201, r.text
+    assert (settings.data / "releases" / "pen-mouse" / "1" / "package.zip").read_bytes() == z

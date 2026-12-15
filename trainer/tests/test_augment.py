@@ -161,6 +161,7 @@ def test_time_block_fallback_warns_and_never_mixes(cfg):
     b = dsbuild.run_build(cfg, {"object_ids": [oa], "name": "tb", "dataset_id": "tb1", "imgsz": 320, "seed": 1,
                                 "augmentation": {"copy_paste_per_image": 1, "bg_only_fraction": 0}}, lambda *a: None)
     assert any(w.startswith("WARNING") and "time blocks" in w for w in b["warnings"])
+    assert b["val_basis"] == {"bottle": "held_out_frames"}                         # per-object thresholds say "estimate"
     assert validate_dataset(cfg.datasets / "tb1")["ok"]
     d = cfg.datasets / "tb1"
     tr = {p.stem.split("_")[-1] for p in (d / "images/train").glob("c0_t_*.jpg")}
@@ -183,3 +184,111 @@ def test_build_requires_labels(cfg):
     write_session(cfg, oid, "train")
     with pytest.raises(ValueError):
         dsbuild.run_build(cfg, {"object_ids": [oid], "dataset_id": "x", "name": "x"})
+
+
+# ---------------- realistic pasting (V5) ----------------
+REAL = {**AUG, "realistic_paste": True, "shadow_prob": 0.35, "color_match": 0.6, "feather_px": 4.0}
+
+
+def _scene(seed, aug, rng_fx_seed=99):
+    img = frame(2, obj=(160, 120), ax=40, ay=60)
+    cut = augment.make_cutout(img, ellipse_poly(160, 120, 40, 60))
+    bg = augment.synthetic_bg(np.random.default_rng(seed), 320, 240)
+    rng = np.random.default_rng(seed)
+    res = augment.compose(bg, [{"cls": 0, "cut": cut}], rng, aug, bg_pool=[bg], rng_fx=np.random.default_rng(rng_fx_seed))
+    return res, rng, bg
+
+
+def test_norm_aug_realistic_defaults_and_clamping():
+    a = dsbuild.norm_aug({})                                      # old saved settings: no new keys -> defaults
+    assert a["realistic_paste"] is True and a["shadow_prob"] == 0.35 and a["color_match"] == 0.6 and a["feather_px"] == 4.0
+    b = dsbuild.norm_aug({"realistic_paste": 0, "shadow_prob": 3, "color_match": -1, "feather_px": 99})
+    assert b["realistic_paste"] is False and b["shadow_prob"] == 1.0 and b["color_match"] == 0.0 and b["feather_px"] == 8.0
+    c = dsbuild.norm_aug({"shadow_prob": "x", "color_match": float("nan"), "feather_px": True})
+    assert c["shadow_prob"] == 0.35 and c["color_match"] == 0.6 and c["feather_px"] == 4.0
+
+
+def test_feather_alpha_has_soft_edges_scaled_by_width():
+    m = np.zeros((80, 80), np.float32)
+    m[20:60, 20:60] = 1
+    a2, a4 = augment.feather_alpha(m, 2), augment.feather_alpha(m, 4)
+    mid = lambda a: ((a > 0.05) & (a < 0.95)).sum()
+    assert mid(m) == 0 and mid(a2) > 100 and mid(a4) > mid(a2)
+    assert a4[40, 40] == pytest.approx(1, abs=1e-3) and a4[5, 5] == 0 and (a4[m == 0] == 0).all()   # never reaches outside
+    assert (a4 <= m).all() and a4[40, 21] < a2[40, 21] < 1                                   # ramp grows inward with width
+    assert 0.2 < a4[40, 20] < 0.6
+
+
+def test_realistic_compose_keeps_labels_and_feathers_edges():
+    off, _, _ = _scene(5, {**AUG, "distractor_prob": 0.0})
+    on, _, _ = _scene(5, {**REAL, "distractor_prob": 0.0, "shadow_prob": 0.0, "color_match": 0.0})
+    assert off is not None and on is not None
+    assert len(off[1]) == len(on[1]) == 1 and np.array_equal(np.asarray(off[1][0][1]), np.asarray(on[1][0][1]))   # same label polygon
+    # a white object on black: the feathered paste has more intermediate pixels around the outline
+    img = np.zeros((240, 320, 3), np.uint8)
+    cv2.ellipse(img, (160, 120), (40, 60), 0, 0, 360, (255, 255, 255), -1)
+    cut = augment.make_cutout(img, ellipse_poly(160, 120, 40, 60))
+    black = np.zeros((240, 320, 3), np.uint8)
+    flat = {**AUG, "hsv": False, "rotate_deg": 0.0, "flip": False, "scale_range": [1.0, 1.0], "distractor_prob": 0.0}
+    res = [augment.compose(black, [{"cls": 0, "cut": cut}], np.random.default_rng(1), {**flat, **r}, rng_fx=np.random.default_rng(2))
+           for r in ({}, {"realistic_paste": True, "shadow_prob": 0.0, "color_match": 0.0, "feather_px": 4.0})]
+    inter = [int(((im.max(2) > 10) & (im.max(2) < 200)).sum()) for im, _, _ in res]
+    assert inter[1] > inter[0] * 1.15, inter
+    assert res[0][1][0][1] == res[1][1][0][1]
+
+
+def test_color_match_moves_stats_toward_background():
+    obj = np.full((60, 60, 3), (40, 60, 220), np.uint8)                       # red object
+    obj = np.clip(obj.astype(int) + np.random.default_rng(0).normal(0, 8, obj.shape), 0, 255).astype(np.uint8)
+    mask = np.ones((60, 60), np.uint8)
+    ref = np.full((80, 80, 3), (150, 140, 60), np.uint8)                      # dark-ish teal background
+    lab = lambda x: cv2.cvtColor(x, cv2.COLOR_BGR2LAB).reshape(-1, 3).astype(float).mean(0)
+    d0 = np.abs(lab(obj) - lab(ref)).sum()
+    d1 = np.abs(lab(augment.match_colors(obj, mask, ref, 0.3)) - lab(ref)).sum()
+    d2 = np.abs(lab(augment.match_colors(obj, mask, ref, 0.7)) - lab(ref)).sum()
+    assert d2 < d1 < d0
+    assert np.array_equal(augment.match_colors(obj, mask, ref, 0.0), obj)      # color_match 0 -> untouched
+
+
+def test_shadow_darkens_only_near_the_object():
+    H, W = 240, 320
+    mask = np.zeros((H, W), bool)
+    mask[80:140, 130:190] = True
+    canvas = np.full((H, W, 3), 200.0, np.float32)
+    sh = augment.cast_shadow(canvas, mask, np.random.default_rng(3), opacity=0.4)
+    dark = canvas[..., 0] < 199.0
+    assert dark.sum() > 500 and canvas.min() >= 200 * (1 - 0.4) - 1e-3
+    ys, xs = np.nonzero(dark)
+    size = np.sqrt(mask.sum())
+    assert ys.min() > 80 - 0.5 * size and ys.max() < 140 + 0.6 * size and xs.min() > 130 - 0.6 * size and xs.max() < 190 + 0.6 * size
+    assert (canvas[:20] == 200).all() and (canvas[:, :40] == 200).all()        # far away: untouched
+    assert sh.max() <= 0.4 + 1e-6
+
+
+def test_realistic_compose_is_deterministic():
+    a, _, _ = _scene(8, REAL)
+    b, _, _ = _scene(8, REAL)
+    c, _, _ = _scene(8, REAL, rng_fx_seed=100)
+    assert np.array_equal(a[0], b[0]) and a[1] == b[1]
+    assert not np.array_equal(a[0], c[0]) and a[1] == c[1]                    # other realism draws, same placement/labels
+
+
+def test_realistic_off_reproduces_previous_behaviour():
+    # realistic_paste False == a pre-V5 augmentation dict (no new keys): same image, same labels, same rng consumption
+    for seed in (3, 5, 9):
+        a, ra, _ = _scene(seed, AUG)
+        b, rb, _ = _scene(seed, {**AUG, "realistic_paste": False, "shadow_prob": 1.0, "color_match": 1.0, "feather_px": 8})
+        assert (a is None and b is None) or (np.array_equal(a[0], b[0]) and a[1] == b[1])
+        assert ra.random() == rb.random()
+
+
+def test_build_realistic_changes_pixels_not_labels(cfg):
+    oa, _ = make_object(cfg, "bottle", base_seed=0)
+    p = {"object_ids": [oa], "name": "t", "dataset_id": "r1", "imgsz": 320, "seed": 4, "augmentation": {"copy_paste_per_image": 1, "bg_only_fraction": 0}}
+    dsbuild.run_build(cfg, p, lambda *a: None)
+    dsbuild.run_build(cfg, {**p, "dataset_id": "r0", "augmentation": {**p["augmentation"], "realistic_paste": False}}, lambda *a: None)
+    lab = lambda d: {q.name: q.read_text() for q in sorted((cfg.datasets / d / "labels/train").glob("a*.txt"))}
+    img = lambda d: {q.name: q.read_bytes() for q in sorted((cfg.datasets / d / "images/train").glob("a*.jpg"))}
+    assert lab("r1") and lab("r1") == lab("r0")
+    assert img("r1") != img("r0")
+    assert read_json(cfg.datasets / "r1" / "build.json")["settings"]["augmentation"]["realistic_paste"] is True

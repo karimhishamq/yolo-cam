@@ -2,7 +2,9 @@
 
   WS   /api/detect/ws       {"type":"config","model":"fast|accurate|custom|custom:<id>","conf":0.35,"exclude":[0]} + binary JPEG
                             frames, one at a time; reply per frame {w,h,ms,model,dets:[{x1,y1,x2,y2,conf,cls,name,poly}]}
-                            (custom adds model_id, classes) or {"error": ...}
+                            (custom adds model_id, classes) or {"error": ...}. Optional "slider" (V5 page): the user's Conf
+                            slider when "conf" was lowered for the stabiliser. Custom models with per-object thresholds
+                            (manifest "thresholds") filter per class: clamp(t_c + slider - 0.35, 0.05, 0.95) x conf/slider
   GET  /api/detect/models   built-in COCO models + installed custom models
   GET  /api/detect/info     service summary;  GET /api/detect/health  200 once the built-in models are loaded
   GET  /detect/             Detect UI (static files from ../web);  /  -> /detect/
@@ -44,6 +46,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from .coco import COCO_NAMES
+from .detector import class_conf
 from . import DETECTOR_VERSION, install_model
 from .software import SoftwareManager, SoftwareUpdateError
 from .updates import UpdateError, Updater
@@ -205,15 +208,19 @@ def decode_frame(data):
     return img, None
 
 
-def infer(det, data, conf, exclude=frozenset()):
-    """Validate + run one frame. Never raises. Returns {w,h,ms,dets} or {"error": ...}."""
+def infer(det, data, conf, exclude=frozenset(), class_conf=None):
+    """Validate + run one frame. Never raises. Returns {w,h,ms,dets} or {"error": ...}.
+    class_conf: per-class thresholds of a custom model with per-object thresholds (detector.class_conf), else None."""
     try:
         img, err = decode_frame(data)
         if err:
             return err
         if det is None:
             return {"error": "model unavailable"}
-        w, h, ms, d = det.detect(img, conf, exclude)       # exclusion applied before mask work
+        if class_conf is None:
+            w, h, ms, d = det.detect(img, conf, exclude)   # exclusion applied before mask work
+        else:
+            w, h, ms, d = det.detect(img, conf, exclude, class_conf=class_conf)
         return {"w": w, "h": h, "ms": round(ms, 1), "dets": d}
     except Exception:  # noqa: BLE001
         log.exception("inference failed")
@@ -494,7 +501,7 @@ def create_app(settings: Settings | None = None, loader=None, update_transport=N
             return
         await ws.accept()
         loop = asyncio.get_running_loop()
-        cfg = {"model": "fast", "conf": 0.35, "exclude": frozenset()}
+        cfg = {"model": "fast", "conf": 0.35, "slider": None, "exclude": frozenset()}
         cur = {"sel": None, "det": None, "entry": None}           # resolved custom model of this connection
 
         async def custom_det(sel):
@@ -527,6 +534,7 @@ def create_app(settings: Settings | None = None, loader=None, update_transport=N
                             cfg["model"] = sel
                         if "conf" in m:
                             cfg["conf"] = parse_conf(m["conf"], cfg["conf"])
+                            cfg["slider"] = parse_conf(m.get("slider"), None)       # optional (V5 page): the user's slider value
                         cfg["exclude"] = parse_exclude(m.get("exclude"), cfg["exclude"])
                     continue
                 if data is None:
@@ -543,7 +551,8 @@ def create_app(settings: Settings | None = None, loader=None, update_transport=N
                     if det is None:
                         res = {"error": "custom model unavailable", "model": model}
                     else:
-                        res = await loop.run_in_executor(pool, infer, det, data, cfg["conf"], frozenset())
+                        cc = class_conf(entry["classes"], entry.get("thresholds"), cfg["conf"], cfg["slider"])
+                        res = await loop.run_in_executor(pool, infer, det, data, cfg["conf"], frozenset(), cc)
                         if "error" not in res:
                             res = {"w": res["w"], "h": res["h"], "ms": res["ms"], "model": "custom", "model_id": entry["id"],
                                    "classes": len(entry["classes"]), "dets": res["dets"]}

@@ -62,13 +62,15 @@
   }
 
   function create(opts) {
-    var cfg = Object.assign({ stability: 'medium', threshold: 0.35, exclude: [], iouSame: 0.3, iouDiff: 0.5 }, opts || {});
+    var cfg = Object.assign({ stability: 'medium', threshold: 0.35, classThreshold: null, exclude: [], iouSame: 0.3, iouDiff: 0.5 }, opts || {});
     var tracks = [], nextId = 1, lastUpdate = null, dtAvg = 150;
     function P() { return PRESETS[cfg.stability] || PRESETS.medium; }
-    function low() { return cfg.threshold * P().lowFactor; }
+    // per-object thresholds (custom models from a V5 trainer): cfg.classThreshold[cls] replaces the slider for that class
+    function thr(c) { var m = cfg.classThreshold; return m && c != null && fin(m[c]) ? m[c] : cfg.threshold; }
+    function low(c) { return thr(c) * P().lowFactor; }
     function isEx(c) { return cfg.exclude.indexOf(c) >= 0; }
     function grace() { return Math.max(P().grace, P().graceFrames * dtAvg); }
-    function hiConf() { return cfg.threshold + 0.4 * (1 - cfg.threshold); }
+    function hiConf(c) { var t = thr(c); return t + 0.4 * (1 - t); }
     function boxOf(d) { return [d.x1, d.y1, d.x2, d.y2]; }
 
     function vote(t, d, now) {
@@ -153,7 +155,7 @@
         });
       });
       pairs.sort(function (a, b) { return b[0] - a[0]; });
-      var tu = {}, du = {}, low_ = low();
+      var tu = {}, du = {};
       pairs.forEach(function (p) {
         if (tu[p[1]] || du[p[2]]) return;
         tu[p[1]] = du[p[2]] = true;
@@ -162,7 +164,7 @@
         t.conf += CONF_ALPHA * (d.conf - t.conf); t.lastConf = d.conf;
         vote(t, d, now); setTarget(t, d, now, false);
         t.lastSeen = now;
-        if (t.conf >= low_) t.missedAt = null; else if (t.missedAt == null) t.missedAt = now;
+        if (t.conf >= low(t.cls)) t.missedAt = null; else if (t.missedAt == null) t.missedAt = now;
       });
       tracks.forEach(function (t, ti) {
         if (tu[ti]) return;
@@ -185,7 +187,8 @@
       tracks.forEach(function (t) {
         if (!t.shown && t.missedAt == null) {
           var h = t.hits.reduce(function (a, b) { return a + (b ? 1 : 0); }, 0);
-          if (t.conf >= cfg.threshold * pr.showFactor && (h >= pr.confirm || t.lastConf >= hiConf() && t.conf >= cfg.threshold)) { t.shown = true; t.lastStep = now; t.alpha = ALPHA0; }
+          var th = thr(t.cls);
+          if (t.conf >= th * pr.showFactor && (h >= pr.confirm || t.lastConf >= hiConf(t.cls) && t.conf >= th)) { t.shown = true; t.lastStep = now; t.alpha = ALPHA0; }
         }
       });
       prune(now);

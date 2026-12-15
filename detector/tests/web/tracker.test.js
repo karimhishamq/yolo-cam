@@ -146,3 +146,13 @@ test('excluded classes never shown', () => {
   const tr = mk({ exclude: [0] }); run(tr, 8, 100, () => [det(0, 0, 0.9, 0)]);
   assert.equal(tr.visible(800).length, 0);
 });
+test('per-object thresholds: each class is shown against its own threshold', () => {
+  // slider 0.35, but class 1 needs 0.6 and class 2 only 0.2: steady detections at 0.45 (cls 1) and 0.3 (cls 2)
+  const tr = mk({ classThreshold: [0.35, 0.6, 0.2] });
+  const t = run(tr, 8, 150, () => [det(0, 0, 0.45, 1), det(300, 300, 0.3, 2)]);
+  assert.deepStrictEqual(tr.visible(t).map(o => o.cls), [2]);
+  tr.configure({ classThreshold: null }); tr.reset();                                  // back to one threshold (slider 0.35)
+  const t2 = run(tr, 8, 150, () => [det(0, 0, 0.45, 1), det(300, 300, 0.3, 2)]);
+  assert.deepStrictEqual(tr.visible(t2).map(o => o.cls), [1]);
+  assert.ok(Math.abs(mk({ classThreshold: [0.5] }).lowThreshold() - 0.35 * 0.6) < 1e-9); // default low stays slider-based
+});

@@ -247,7 +247,11 @@ A zip with exactly these two members at the root, nothing else (no folders, no c
  "classes": ["bottle", "cup"], "imgsz": 480, "task": "segment", "created": "2026-12-10T14:30:05Z", "exported": "...Z",
  "base": "yolo26n-seg.pt", "metrics": {"mAP50_mask": 0.91, "...": 0}, "best_epoch": 12,
  "dataset_counts": {"train_images": 100, "val_images": 20, "per_class": {"bottle": {"train": 90, "val": 18}}},
- "sha256": "<hex sha256 of model.onnx>", "onnx_bytes": 9722136, "producer": "yolo-cam-trainer"}
+ "sha256": "<hex sha256 of model.onnx>", "onnx_bytes": 9722136, "producer": "yolo-cam-trainer",
+ "thresholds": {"bottle": 0.52, "cup": 0.31},
+ "threshold_info": {"basis": "validation_session", "method": "...", "default": 0.35, "min_instances": 8, "val_images": 40,
+                    "classes": {"bottle": {"threshold": 0.52, "precision": 0.93, "recall": 0.88, "f1": 0.9,
+                                           "val_instances": 20, "status": "ok", "basis": "validation_session"}, "...": {}}}}
 ```
 - Required: `schema_version` (1), `id` (`[A-Za-z0-9][A-Za-z0-9._-]{0,79}`, also the install dir), `name`, `version`
   (string; the trainer derives it from the creation time), `classes` (unique names; class index = position), `imgsz`,
@@ -255,6 +259,24 @@ A zip with exactly these two members at the root, nothing else (no folders, no c
 - The installer rejects: non-zip / corrupt zip, encrypted or oversized members, any other member (checkpoints such as
   `.pt` get an explicit message), path traversal / absolute paths, missing members, bad manifest, sha256 mismatch, ONNX that
   does not load or fails a test inference, `imgsz` != ONNX input, classes != ONNX metadata / raw head class count, task != head.
+- **Per-object thresholds** (optional, trainer V5+): `thresholds` = `{class name: confidence}`, `threshold_info` = how they
+  were measured (see train-spec 4.4). Absent in models trained before V5 or when the computation failed.
+  **Compatibility decision**: both keys are *top-level optional* keys. Every detector validator shipped so far (V1-V4:
+  `detector/app/package.py`, unchanged since the update-server commit) and the update server's validator copy the
+  manifest with `dict(m)` and only check the keys they know - unknown keys are kept, never rejected. So a V1-V4 detector
+  installs a V5 package unchanged and ignores the thresholds (Conf slider for all objects, as before); the update server
+  stores it as-is. (Tested: `detector/tests/test_thresholds.py` validates a V5 manifest with a frozen copy of the V1-V4
+  validator, `legacy_package_v4.py`.) The V5 detector normalises `thresholds` leniently: entries for unknown classes,
+  non-numbers or NaN are dropped, values clamped to 0.01..0.99 - a bad optional hint is never a reason to refuse a model.
+- Detector behaviour (V5): for a custom model with thresholds, class c is shown when
+  `score >= clamp(t_c + (slider - 0.35), 0.05, 0.95)` - at the default slider position (0.35) the computed thresholds
+  apply exactly, moving the slider shifts every object by the same amount. Classes without a value use the slider.
+  Server-side: decode at the lowest effective threshold, then filter per class (before mask work; NMS, `MAX_MASKS`,
+  exclude unchanged). The WS config may carry `slider` next to `conf`: when the stabiliser asks for `conf = slider x
+  low-factor`, every per-class threshold is scaled by the same `conf/slider` (old clients send no `slider` -> factor 1).
+  COCO models and custom models without thresholds behave exactly as before. `GET /api/detect/models` exposes
+  `thresholds` per custom model (null if none); the Settings panel shows "Auto per object (Pen 0.52, Mouse 0.31) · slider
+  shifts all" next to Conf and the client tracker uses the same per-class thresholds for its show/hold hysteresis.
 - Same `id` = same model; reinstalling needs `--replace` (`?replace=true`). A retrained model gets a new id (the update
   server's model **key** links the releases of one model line, see above).
 

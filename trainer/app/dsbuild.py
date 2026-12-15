@@ -16,7 +16,10 @@ from .util import now_iso, read_json, write_json_atomic
 
 DEFAULT_AUG = {"copy_paste_per_image": 3, "bg_only_fraction": 0.1, "flip": True, "hsv": True, "scale_range": [0.6, 1.4],
                "rotate_deg": 15.0, "blur_max": 1.2, "noise_max": 5.0, "jpeg_quality": [55, 95], "distractor_prob": 0.25,
-               "extra_object_prob": 0.3, "background_sources": ["frames", "generated"], "min_visible": 0.55}
+               "extra_object_prob": 0.3, "background_sources": ["frames", "generated"], "min_visible": 0.55,
+               # realistic pasting (V5): soft feathered edges, partial colour/lighting match to the local background,
+               # soft contact shadow. realistic_paste=False reproduces the pre-V5 composites exactly.
+               "realistic_paste": True, "shadow_prob": 0.35, "color_match": 0.6, "feather_px": 4.0}
 GAP = 3
 
 
@@ -36,7 +39,22 @@ def norm_aug(a):
     out["jpeg_quality"] = [int(min(out["jpeg_quality"])), int(max(out["jpeg_quality"]))]
     out["rotate_deg"] = float(min(max(out["rotate_deg"], 0), 60))
     out["flip"], out["hsv"] = bool(out["flip"]), bool(out["hsv"])
+    out["realistic_paste"] = bool(out["realistic_paste"])
+    out["shadow_prob"] = _num(out["shadow_prob"], DEFAULT_AUG["shadow_prob"], 0.0, 1.0)
+    out["color_match"] = _num(out["color_match"], DEFAULT_AUG["color_match"], 0.0, 1.0)
+    out["feather_px"] = _num(out["feather_px"], DEFAULT_AUG["feather_px"], 0.0, 8.0)
     return out
+
+
+def _num(v, default, lo, hi):
+    """Clamp a numeric setting; junk (strings, NaN, booleans) -> default."""
+    try:
+        if isinstance(v, bool):
+            raise TypeError
+        v = float(v)
+    except (TypeError, ValueError):
+        return float(default)
+    return float(min(max(v, lo), hi)) if v == v else float(default)
 
 
 def split_time_blocks(fids, gap=GAP, frac=0.2):
@@ -125,7 +143,9 @@ def run_build(cfg, params, progress=lambda done, total, phase=None: None):
             raise ValueError(f"object '{o['name']}' has no accepted/auto labels in its train session")
         if policy == "val_sessions" and va:
             train, val = tr, va
+            basis = "validation_session"
         else:
+            basis = "held_out_frames"
             if policy == "val_sessions":
                 warnings.append(f"WARNING: object '{o['name']}' has no usable val session; validation uses time blocks of the train session "
                                 f"(same background as training - metrics will look optimistic)")
@@ -138,7 +158,7 @@ def run_build(cfg, params, progress=lambda done, total, phase=None: None):
             val = [x for x in tr if x[1] in vset]
         if len(train) < 1 or len(val) < 1:
             raise ValueError(f"object '{o['name']}': not enough labelled frames for a train/val split")
-        parts.append({"train": train, "val": val, "cls": ci})
+        parts.append({"train": train, "val": val, "cls": ci, "basis": basis})
     n_orig = sum(len(p["train"]) for p in parts)
     n_val = sum(len(p["val"]) for p in parts)
     n_aug_target = n_orig * aug["copy_paste_per_image"]
@@ -219,7 +239,8 @@ def run_build(cfg, params, progress=lambda done, total, phase=None: None):
                 cw_, ch_ = int(CW / z), int(CH / z)
                 x_, y_ = int(rng.integers(0, CW - cw_ + 1)), int(rng.integers(0, CH - ch_ + 1))
                 bg = cv2.resize(bg[y_:y_ + ch_, x_:x_ + cw_], (CW, CH))
-            res = augment.compose(bg, cuts, rng, aug, bg_pool=bgs_all, min_vis=aug["min_visible"])
+            res = augment.compose(bg, cuts, rng, aug, bg_pool=bgs_all, min_vis=aug["min_visible"],
+                                  rng_fx=np.random.default_rng([seed, 6, gi - 1]))   # realism draws: own stream, same placements
             done += 1
             progress(done, total, "generating copy-paste images")
             if res is None:
@@ -267,6 +288,7 @@ def run_build(cfg, params, progress=lambda done, total, phase=None: None):
                         "per_class": per_class, "augmented_images": made, "augmented_skipped": skipped,
                         "original_train_images": n_orig, "frame_backgrounds": n_frame_bgs},
              "train_images": counts["train_images"], "val_images": counts["val_images"],
+             "val_basis": {names[p["cls"]]: p["basis"] for p in parts},     # per class: separate validation session or held-out frames
              "warnings": warnings + rep["warnings"], "validator": {"ok": rep["ok"], "errors": rep["errors"]},
              "seed": seed, "seconds": round(time.time() - t0, 1)}
     write_json_atomic(tmp / "build.json", build)

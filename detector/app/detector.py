@@ -69,6 +69,28 @@ def decode(out, conf, nms_iou=0.45, return_coeffs=False):
     return boxes[idx], sc[idx], cls[idx]
 
 
+DEFAULT_CONF = 0.35  # the Conf slider's default position: per-object thresholds apply unchanged there
+
+
+def class_conf(classes, thresholds, conf, slider=None):
+    """Effective confidence threshold per class id for a custom model with per-object thresholds, else None.
+
+    For class c with threshold t_c: clamp(t_c + (slider - 0.35), 0.05, 0.95) - at the default slider position the
+    computed thresholds apply exactly; moving the slider shifts every object. Classes without a threshold use `conf`.
+    `conf` is what the client asked the server to return; `slider` the user's slider value (default: conf). A client
+    whose stabiliser asks for a lower conf than its slider (conf = slider * lowFactor) gets every per-class threshold
+    scaled by the same factor, so its tracker can apply the same hysteresis per object."""
+    if not thresholds or not classes:
+        return None
+    slider = conf if slider is None else slider
+    f = conf / slider if slider > 0 else 1.0
+    out = []
+    for name in classes:
+        t = thresholds.get(name)
+        out.append(conf if t is None else min(max(t + (slider - DEFAULT_CONF), 0.05), 0.95) * f)
+    return out
+
+
 def mask_to_poly(logits, box, scale, px, py, max_points=MAX_POINTS, size=SIZE):
     """Polygon (list of [x, y] ints, original pixels) for one instance.
 
@@ -165,20 +187,29 @@ class Detector:
     def run(self, x):
         return self.sess.run(None, {self.inp: x})
 
-    def detect(self, bgr, conf, exclude=frozenset(), max_masks=MAX_MASKS):
+    def detect(self, bgr, conf, exclude=frozenset(), max_masks=MAX_MASKS, class_conf=None):
+        """class_conf: optional effective threshold per class id (per-object thresholds, see class_conf()); the output is
+        decoded at the lowest of them, then every detection must reach its own class's threshold."""
         h, w = bgr.shape[:2]
         lb, r, px, py = letterbox(bgr, self.size)
         t = time.perf_counter()
         outs = self.run(to_tensor(lb))
         ms = (time.perf_counter() - t) * 1000
         seg = len(outs) > 1 and outs[0].shape[-1] == 6 + NPROTO
+        cc = None if class_conf is None else np.asarray(class_conf, np.float32).reshape(-1)
+        dconf = conf if cc is None or not len(cc) else float(min(conf, cc.min()))
         if seg:
-            boxes, sc, cls, coef = decode(outs[0], conf, return_coeffs=True)
+            boxes, sc, cls, coef = decode(outs[0], dconf, return_coeffs=True)
         else:
-            boxes, sc, cls = decode(outs[0], conf)
+            boxes, sc, cls = decode(outs[0], dconf)
             coef = None
         boxes = unletterbox(boxes, r, px, py, w, h)
-        # exclusion happens BEFORE any mask work so dropped classes cost nothing
+        # per-class thresholds and exclusion happen BEFORE any mask work so dropped detections cost nothing
+        if cc is not None and len(cc):
+            thr = np.where((cls >= 0) & (cls < len(cc)), cc[np.clip(cls, 0, len(cc) - 1)], conf)
+            k = sc >= thr
+            boxes, sc, cls = boxes[k], sc[k], cls[k]
+            coef = coef[k] if coef is not None else None
         if exclude:
             k = np.array([int(c) not in exclude for c in cls], bool)
             boxes, sc, cls = boxes[k], sc[k], cls[k]

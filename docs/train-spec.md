@@ -72,6 +72,18 @@ Uses only `accepted` labels. Copy-paste: cut the polygon from a frame, paste on 
 | POST `/jobs/{id}/cancel` , POST `/jobs/{id}/resume` | cancel running (kills process group) -> state `cancelled`; resume interrupted/failed/cancelled train job from last.pt (409 if no checkpoint) |
 | GET `/models` , GET `/models/{id}` , DELETE `/models/{id}` | {models:[meta], keep}. Newest 5 kept (env KEEP_MODELS) |
 | GET `/models/{id}/export` | model package zip (section 10) |
+**Per-object confidence thresholds (V5).** After training (best.pt chosen), `app/thresholds.py` runs the model on the
+dataset's validation images (`images/val`, conf 0.05, training imgsz), matches predictions to the ground-truth boxes of
+the labels per class (greedy by score, IoU >= 0.5 on boxes; another class's prediction never matches), and sweeps
+thresholds 0.05..0.95 (step 0.01): precision, recall, F1. Per class: the threshold with the best F1 (ties -> the higher
+one), clamped to [0.15, 0.90]; < 8 validation instances -> default 0.35 (`status: "not_enough_data"`); never detected
+(best F1 = 0) -> 0.35 (`"no_detections"`). meta.json (and the exported manifest) get `thresholds {class: t}` and
+`threshold_info {basis, method, default, min_instances, pred_conf, val_images, classes:{class:{threshold, precision,
+recall, f1, val_instances, status, basis}}}`. `basis`: `"validation_session"` or `"held_out_frames"` (validation came
+from time blocks of the training recording: dataset `build.json` `val_basis` per class; older builds are inferred from
+`val_policy`/warnings) - the Results page then says the value is an estimate. The ultralytics call is isolated: any
+error is recorded as `threshold_info.error`, the job still finishes and the model ships without thresholds.
+
 ### 4.5 Job object (all job types)
 ```json
 {"id":"train-20261205-060234-7171","type":"train","state":"training","phase":"training","created":"..Z","started":"..Z","finished":null,
@@ -120,7 +132,20 @@ Code (originally): `trainer/app/{store,pipeline_api,selection,samclient,sam_serv
 - **Propagate**: `POST .../propagate {seed_frame_id?, points?, box?, direction:"both"|"forward"|"backward", imgsz:512}` (omit seed fields to use saved seeds incl. extra re-prompt seeds; each frame is tracked from the nearest seed). Engine: ultralytics 8.4.226 `SAM2VideoPredictor` on short mp4 clips (long side 640) that start at the seed frame (prompt applies to the first clip frame; points shape (1,K,2)). Re-run = re-propagate; manual statuses/edited polygons are preserved.
 - **Label** `labels/<fid>.json`: {fid, polygon (px of the jpg), bbox, area, status auto|accepted|rejected, flags[], seed, score (=motion-compensated IoU to the neighbour toward the seed), w, h, manual?, edited?}. Flags: lost, tiny (<0.2% frame), too_large (>3x seed area), multi_blob, edge_touch, area_jump (>2.5x), bbox_jump (centre shift >0.5 bbox), low_iou (<0.5 after bbox alignment). **Hard flags (lost, tiny) default to status rejected**, others auto; the build skips auto labels flagged `too_large` (e.g. hand included) unless a human accepted them. (`low_iou` meaning changed from SAM predicted IoU, which the video predictor does not provide.)
 - `GET .../labels[?polygons=1]` -> `{labels:[{fid,status,flags,area,bbox,seed,score,thumb,preview,(polygon)}], summary:{total,auto,accepted,rejected,flagged,flag_counts}}`; `GET .../preview/<fid>.jpg?w=480` overlay image; `PATCH .../labels/<fid> {status}|{polygon}` (polygon edit => status accepted, edited); `POST .../labels/bulk {fids,status}`.
-- **Build**: `POST /datasets/build {object_ids, name?, imgsz?(imgsz_hint), augmentation:{copy_paste_per_image:3 (alias copy_paste_multiplier), bg_only_fraction:0.1, flip, hsv, scale_range:[0.6,1.4] (alias scale), rotate_deg:15 (alias rotate), blur_max, noise_max, jpeg_quality:[55,95], distractor_prob, extra_object_prob, background_sources}, val_policy:"val_sessions"|"time_blocks", seed}` -> job type `dataset`; result `{dataset_id, counts, train_images, val_images, warnings, seconds}`. Uses status auto+accepted. Val = original frames of val sessions; fallback time blocks (middle + end, 3-frame gaps) with an explicit `WARNING` in `warnings`. Cutouts and backgrounds come only from the train partition (never val). Files: `images|labels/{train,val}`, `data.yaml`, `build.json` (= `build_report.json`: settings, per-class original/augmented/val counts, warnings, seed), `contact.jpg`. Images are stored with long side max(640, imgsz). `GET /datasets/{did}` (build.json), `GET /datasets/{did}/contact.jpg`, `DELETE /datasets/{did}`; `GET /datasets` now lists name/classes/train_images/val_images.
+- **Build**: `POST /datasets/build {object_ids, name?, imgsz?(imgsz_hint), augmentation:{copy_paste_per_image:3 (alias copy_paste_multiplier), bg_only_fraction:0.1, flip, hsv, scale_range:[0.6,1.4] (alias scale), rotate_deg:15 (alias rotate), blur_max, noise_max, jpeg_quality:[55,95], distractor_prob, extra_object_prob, background_sources, min_visible, realistic_paste:true, shadow_prob:0.35, color_match:0.6, feather_px:4}, val_policy:"val_sessions"|"time_blocks", seed}` -> job type `dataset`; result `{dataset_id, counts, train_images, val_images, warnings, seconds}`. Uses status auto+accepted. Val = original frames of val sessions; fallback time blocks (middle + end, 3-frame gaps) with an explicit `WARNING` in `warnings`. Cutouts and backgrounds come only from the train partition (never val). Files: `images|labels/{train,val}`, `data.yaml`, `build.json` (= `build_report.json`: settings, per-class original/augmented/val counts, warnings, seed), `contact.jpg`. Images are stored with long side max(640, imgsz). `GET /datasets/{did}` (build.json), `GET /datasets/{did}/contact.jpg`, `DELETE /datasets/{did}`; `GET /datasets` now lists name/classes/train_images/val_images.
+- **Realistic pasting (V5, `augment.compose`, `realistic_paste` default true)**, per pasted object, before the existing
+  HSV jitter / after placement: (1) *colour/lighting match*: the object's LAB mean/std move toward the statistics of the
+  background region around the paste location (object box grown 1.6x) by `color_match x U(0.5, 1)` (mean shifts capped at
+  L 35 / a,b 12, contrast ratio 0.7..1.4, colour-channel contrast 0.85..1.15); (2) *soft shadow* with probability
+  `shadow_prob`: the object mask squashed (0.55..0.9) toward its bottom edge, sheared, offset down by 3..12% of the
+  object size, blurred (sigma 4..10% of the size) and darkened at opacity 0.15..0.4 under the object; (3) *feathered
+  edges*: alpha = min(alpha, Gaussian(alpha, sigma = width/2)) with width = `feather_px` x min(1, size/80 px) x U(0.6, 1)
+  (>= 1 px) - the soft ramp grows inward only, so no source background leaks in. Labels are still taken from the object
+  mask (unchanged). Realism draws come from their own seeded stream (`[seed, 6, i]`), so placements, labels and every
+  other draw are identical with it on or off; `realistic_paste:false` reproduces the pre-V5 dataset byte for byte.
+  Params (validated in `norm_aug`; saved settings without them get the defaults): `realistic_paste` bool,
+  `shadow_prob` 0..1 (0.35), `color_match` 0..1 (0.6), `feather_px` 0..8 (4). UI: Train > Advanced "Realistic pasting"
+  + "Shadow probability". `build.json` also records `val_basis {class: "validation_session"|"held_out_frames"}`.
 - **Jobs (all types)** emit `progress.{phase,done,total,pct_total,eta_s,elapsed_s}`; select/propagate/dataset jobs use state `training` while running (as in section 4.5). Housekeeping: `DELETE /objects/{oid}`, `DELETE .../sessions/{sid}` (409 if used by a running job), `GET /storage` {free_disk_mb, objects[{id,name,bytes}], datasets[], models_bytes, jobs_bytes}.
 
 ## 9. Phase 3 (detector integration + Train tab) - historical; the detector part and the single page are SUPERSEDED by section 10

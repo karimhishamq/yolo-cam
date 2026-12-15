@@ -8,7 +8,11 @@ const tracker = Tracker.create({ stability: stab, threshold: conf, exclude: [0] 
 function stabOn() { return $('stab').value !== 'off'; }
 function sendConf() { return stabOn() ? Math.max(0.05, conf * tracker.preset().lowFactor) : conf; }
 function excl() { return DetectLib.excludeFor(model, noPerson); }   // COCO ids only: a custom model has its own class ids
-function syncTracker() { tracker.configure({ stability: stabOn() ? $('stab').value : 'medium', threshold: conf, exclude: excl() }); }
+function curModel() { return DetectLib.find(models, model); }
+// per-object thresholds of the selected custom model (null: one threshold = the slider), indexed by class id
+function classThr() { return DetectLib.classThresholds(curModel(), conf); }
+function syncTracker() { tracker.configure({ stability: stabOn() ? $('stab').value : 'medium', threshold: conf, classThreshold: classThr(), exclude: excl() }); }
+function syncConfNote() { const t = DetectLib.thresholdNote(curModel()); $('confNote').textContent = t; $('confNote').hidden = !t; }
 let errN = 0, errT = 0, rec = null, lastReplyAt = 0, drawErrAt = 0, lastBlob = null;
 let frames = [], lat = 0, reconnectT = null, noPerson = true, bright = parseFloat(localStorage.getItem('yc_bright') || '1.4');
 
@@ -45,7 +49,8 @@ function connect() {
   };
   ws.onerror = () => ws.close();
 }
-function sendCfg() { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'config', model, conf: sendConf(), exclude: excl() })); }
+// slider: lets the detector scale per-object thresholds by the same stabiliser factor as conf (sendConf)
+function sendCfg() { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'config', model, conf: sendConf(), slider: conf, exclude: excl() })); }
 
 function pump() {
   if (!running || busy || !ws || ws.readyState !== 1 || v.readyState < 2 || !v.videoWidth) return;
@@ -123,7 +128,7 @@ function dbgTick(list) {
   const now = performance.now(), ids = list.filter(d => !(excl().length && d.cls === 0)).map(d => d.id !== undefined ? d.id : d.name + Math.round(d.box[0] / 40) + Math.round(d.box[1] / 40)).sort().join(',');
   if (ids !== dbgIds) { if (dbgIds !== '' || ids !== '') dbgChanges.push(now); dbgIds = ids; }
   dbgChanges = dbgChanges.filter(t => now - t < 60000);
-  const raw = dets && dets.dets ? dets.dets.filter(d => d.conf >= conf && !(excl().length && d.cls === 0)).length : 0;
+  const ct = classThr(), raw = dets && dets.dets ? dets.dets.filter(d => d.conf >= (ct && ct[d.cls] != null ? ct[d.cls] : conf) && !(excl().length && d.cls === 0)).length : 0;
   const per = dbgChanges.length * 60000 / Math.max(5000, Math.min(60000, now - dbgT0));
   dbgEl.firstChild.textContent = 'raw dets ' + raw + '  shown ' + list.length + '  transitions/min ' + per.toFixed(1) + (rec ? '  REC ' + ((now - rec.t0) / 1000).toFixed(0) + 's' : '');
 }
@@ -187,7 +192,7 @@ $('startBtn').onclick = () => running ? stop() : start();
 $('bigStart').onclick = () => { if (!running) start(); };   // big button in the empty video area (hidden while the camera runs)
 $('cam').onchange = () => running && start();
 function setModel(m) {
-  model = m; resetTracks(); syncTracker();
+  model = m; resetTracks(); syncTracker(); syncConfNote();
   $('model').value = m; $('noPersonLbl').hidden = !DetectLib.isCoco(m);
   $('removeBtn').hidden = !allowImport || DetectLib.isCoco(m); sendCfg();
 }
@@ -208,7 +213,7 @@ async function refreshModels() {
     models = await r.json(); allowImport = !!models.allow_import;
     const st = DetectLib.reconcile(models, model);
     if (st.fellBack) { setModel(st.model); toast('The selected custom model is no longer installed - back to COCO Fast.'); }
-    fillModels();
+    fillModels(); syncTracker(); syncConfNote();
   } catch (e) { /* detector restarting: keep the last known list */ }
 }
 function modelsLoop() { clearTimeout(modelsT); if (!document.hidden) refreshModels(); modelsT = setTimeout(modelsLoop, 10000); }

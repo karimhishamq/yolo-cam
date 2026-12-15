@@ -61,3 +61,26 @@ test('version rows mark installed and classify rollback / update; prompts and er
   assert.equal(D.updateError(422, { error: 'checksum' }), 'checksum'); assert.match(D.updateError(0, null), /reach/); assert.match(D.updateError(500, null), /HTTP 500/);
   assert.equal(D.fmtBytes(10), '10 B'); assert.equal(D.fmtBytes(null), '');
 });
+
+// ---- per-object thresholds (V5 trainer packages) ----
+const thrModel = { id: 'custom:m5', kind: 'custom', name: 'pen-mouse', classes: ['Pen', 'Mouse', 'Cup'], thresholds: { Pen: 0.52, Mouse: 0.31 } };
+const close = (a, b) => a.forEach((x, i) => assert.ok(Math.abs(x - b[i]) < 1e-9, a + ' vs ' + b));
+
+test('per-object thresholds: effective value per class id = t + slider - 0.35, clamped; missing -> slider', () => {
+  close(D.classThresholds(thrModel, 0.35), [0.52, 0.31, 0.35]);
+  close(D.classThresholds(thrModel, 0.55), [0.72, 0.51, 0.55]);
+  close(D.classThresholds(thrModel, 0.05), [0.22, 0.05, 0.05]);
+  close(D.classThresholds(thrModel, 0.95), [0.95, 0.91, 0.95]);
+  assert.equal(D.classThresholds(resp.models[0], 0.35), null);                         // COCO
+  assert.equal(D.classThresholds(resp.models[2], 0.35), null);                         // custom model without thresholds
+  assert.equal(D.classThresholds({ kind: 'custom', classes: ['a'], thresholds: { b: 0.5, a: 'x' } }, 0.35), null);
+  assert.equal(D.classThresholds(null, 0.35), null);
+});
+test('per-object thresholds: note next to the Conf slider', () => {
+  assert.equal(D.thresholdNote(thrModel), 'Auto per object (Pen 0.52, Mouse 0.31) · slider shifts all');
+  assert.equal(D.thresholdNote(resp.models[2]), '');
+  assert.equal(D.thresholdNote(resp.models[0]), '');
+  const many = { kind: 'custom', classes: ['a', 'b', 'c', 'd', 'e', 'f'], thresholds: { a: 0.5, b: 0.4, c: 0.3, d: 0.2, e: 0.6, f: 0.7 } };
+  assert.equal(D.thresholdNote(many), 'Auto per object (a 0.50, b 0.40, c 0.30, d 0.20, +2 more) · slider shifts all');
+  assert.equal(D.hasThresholds(thrModel), true); assert.equal(D.hasThresholds(resp.models[2]), false);
+});

@@ -92,7 +92,8 @@ class Registry:
 
 def public(entry) -> dict:
     """What /api/detect/models shows for a custom model (no filesystem paths)."""
-    keep = ("name", "version", "classes", "imgsz", "task", "installed", "created", "base", "metrics", "source", "key", "release", "rollback_from")
+    keep = ("name", "version", "classes", "imgsz", "task", "installed", "created", "base", "metrics", "source", "key", "release", "rollback_from",
+            "thresholds")       # per-object thresholds (V5 trainer packages); None for older models
     return {"id": PREFIX + entry["id"], "kind": "custom", "model_id": entry["id"], **{k: entry.get(k) for k in keep}}
 
 

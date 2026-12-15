@@ -70,6 +70,19 @@ def best_from_csv(csv_path: Path):
     return int(float(row["epoch"])), _clean({k: v for k, v in row.items() if k.startswith("metrics/")})
 
 
+def per_object_thresholds(best, ds, imgsz, names):
+    """Per-object confidence thresholds on the validation images (app.thresholds). Never fails the training job: any
+    error (ultralytics API change, unreadable images...) is recorded as threshold_info.error and the model simply ships
+    without thresholds (detectors then use the Conf slider for every object, as before V5)."""
+    emit(ev="state", state="exporting", phase="computing per-object thresholds")
+    try:
+        from . import thresholds
+        return thresholds.evaluate_model(best, ds, imgsz, names)
+    except Exception as e:  # noqa: BLE001
+        print("per-object thresholds failed:", repr(e), flush=True)
+        return {}, {"error": f"{type(e).__name__}: {e}"[:300]}
+
+
 def run_train(jdir: Path, resume: bool):
     cfg = Config.from_env()
     params = read_json(jdir / "params.json")
@@ -150,10 +163,14 @@ def run_train(jdir: Path, resume: bool):
     shutil.copy(onnx_path, tmp / "model.onnx")
     shutil.copy(best, tmp / "best.pt")
     be, bm = best_from_csv(runs / "train/results.csv")
+    thr, tinfo = per_object_thresholds(best, ds, imgsz, rep["names"])
     meta = {"id": mid, "name": params["name"], "classes": rep["names"], "imgsz": imgsz, "created": now_iso(),
             "dataset_id": params["dataset_id"], "metrics": bm, "best_epoch": be, "base": params["base"],
             "train": {k: params.get(k) for k in ("epochs", "batch", "freeze", "patience", "time_hours", "workers")},
             "dataset_counts": rep["counts"], "seconds": round(time.time() - t0, 1), "onnx_bytes": (tmp / "model.onnx").stat().st_size}
+    if thr:
+        meta["thresholds"] = thr
+    meta["threshold_info"] = tinfo
     write_json_atomic(tmp / "meta.json", meta)
     os.rename(tmp, cfg.models / mid)
     emit(ev="model", model_id=mid)

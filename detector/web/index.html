@@ -13,6 +13,7 @@
   <span id="stats">FPS – · latency – · model –</span>
   <div id="settingsPanel" class="settings" role="group" aria-label="Settings" hidden>
     <label>Conf <input id="conf" type="range" min="0.05" max="0.95" step="0.05" value="0.35"> <b id="confV">0.35</b></label>
+    <small id="confNote" class="confnote" hidden title="This model has a confidence threshold per object, measured after training. At Conf 0.35 they apply as shown; moving the slider raises or lowers all of them by the same amount."></small>
     <label id="noPersonLbl"><input id="noPerson" type="checkbox" checked> Hide persons</label>
     <label>Brightness <input id="bright" type="range" min="0.6" max="2.5" step="0.1" value="1.4"> <b id="brightV">1.4</b></label>
     <label>Outline <select id="outline"><option value="exact" selected>Exact</option><option value="box">Box</option></select></label>

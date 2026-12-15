@@ -195,7 +195,25 @@
   // the object picker / lists: "Pen · acme"
   function objectLabel(o) { return (o.name || o.id) + (o.customer ? ' · ' + o.customer : ''); }
 
-  return { esc: esc, isActive: isActive, fmtDur: fmtDur, fmtEta: fmtEta, fmtBytes: fmtBytes, fmtPct: fmtPct, fmtDate: fmtDate, fmtCheckTime: fmtCheckTime, clampPct: clampPct, jobBadgeText: jobBadgeText,
+  // Results card "Detection thresholds": per-object confidence thresholds computed after training (meta.thresholds +
+  // meta.threshold_info). null for models trained before V5 (nothing to show).
+  var THR_STATUS = { ok: 'ok', not_enough_data: 'too few validation instances - default used', no_detections: 'not found on validation images - default used' };
+  var HELD_OUT_NOTE = 'estimated on frames from the training recording - record a validation video on another background for a reliable value';
+  function thresholdView(m) {
+    var info = m && m.threshold_info, thr = (m && m.thresholds) || {};
+    if (!info || typeof info !== 'object') return null;
+    if (info.error && !Object.keys(thr).length) return { rows: [], error: 'Could not be computed (' + info.error + '). Detectors use their Conf slider for this model.', note: '' };
+    var cls = (m.classes && m.classes.length ? m.classes : Object.keys(thr));
+    var rows = cls.filter(function (n) { return thr[n] != null || (info.classes && info.classes[n]); }).map(function (n) {
+      var c = (info.classes && info.classes[n]) || {};
+      return { cls: n, threshold: thr[n] != null ? thr[n] : c.threshold, precision: c.precision, recall: c.recall, instances: c.val_instances,
+        status: c.status || 'ok', statusText: THR_STATUS[c.status] || c.status || 'ok', heldOut: (c.basis || info.basis) === 'held_out_frames' };
+    });
+    var held = info.basis === 'held_out_frames' || rows.some(function (r) { return r.heldOut; });
+    return { rows: rows, error: '', note: held ? HELD_OUT_NOTE : '' };
+  }
+
+  return { thresholdView: thresholdView, esc: esc, isActive: isActive, fmtDur: fmtDur, fmtEta: fmtEta, fmtBytes: fmtBytes, fmtPct: fmtPct, fmtDate: fmtDate, fmtCheckTime: fmtCheckTime, clampPct: clampPct, jobBadgeText: jobBadgeText,
     pickActiveJob: pickActiveJob, pickTrainJob: pickTrainJob, parseJobEvent: parseJobEvent, parseSSE: parseSSE, speedVsEstimate: speedVsEstimate, chartSeries: chartSeries,
     trainSession: trainSession, valSession: valSession, objectStatus: objectStatus, sessionSummary: sessionSummary, objectLabel: objectLabel,
     labelledFrames: labelledFrames, isReady: isReady, approxTrainImages: approxTrainImages, approxValImages: approxValImages,

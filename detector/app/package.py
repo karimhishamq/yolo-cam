@@ -3,10 +3,14 @@
 A package is a zip with exactly two files at its root:
   model.onnx     YOLO ONNX export (static square input [1,3,imgsz,imgsz]; end-to-end or raw head)
   manifest.json  {schema_version: 1, id, name, version, classes: [..], imgsz, task: "segment"|"detect",
-                  sha256 (of model.onnx), created?, base?, metrics?, dataset_counts?, ...}
+                  sha256 (of model.onnx), created?, base?, metrics?, dataset_counts?, thresholds?, threshold_info?, ...}
+Unknown keys are kept and never rejected (that is how V1-V4 detectors accept packages of newer trainers).
+thresholds (trainer V5+, optional): {class name: confidence 0..1} per-object thresholds; normalised leniently here -
+entries for unknown classes or with bad values are dropped, never a reason to refuse a package.
 Anything else (checkpoints such as best.pt, images, folders, path tricks) is rejected. See docs/architecture.md.
 """
 import hashlib
+import math
 import re
 
 SCHEMA_VERSION = 1
@@ -63,6 +67,22 @@ def validate_manifest(m) -> dict:
     for k in ("metrics", "dataset_counts"):
         if m.get(k) is not None and not isinstance(m[k], dict):
             raise PackageError(f"manifest: '{k}' must be an object")
+    thr = norm_thresholds(m.get("thresholds"), cls)
+    if thr:
+        out["thresholds"] = thr
+    else:
+        out.pop("thresholds", None)
+    return out
+
+
+def norm_thresholds(thr, classes) -> dict:
+    """Optional per-object thresholds -> {class: float in [0.01, 0.99]} (only known classes, finite numbers). Never raises."""
+    if not isinstance(thr, dict):
+        return {}
+    out = {}
+    for k, v in thr.items():
+        if k in classes and isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
+            out[k] = round(min(max(float(v), 0.01), 0.99), 4)
     return out
 
 

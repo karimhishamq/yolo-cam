@@ -4,12 +4,14 @@ Package = zip with exactly two members at its root (format owned by docs/archite
 installer):
   model.onnx     the exported ONNX (static input = training imgsz)
   manifest.json  {schema_version: 1, id, name, version, classes, imgsz, task, created, exported, base, metrics,
-                  best_epoch, dataset_counts, sha256 (of model.onnx), onnx_bytes, producer}
+                  best_epoch, dataset_counts, sha256 (of model.onnx), onnx_bytes, producer,
+                  thresholds?, threshold_info?}   (optional per-object confidence thresholds, trainer V5+)
 Never included: best.pt (pickle; also the trainable weights) and any images/labels.
 """
 import hashlib
 import io
 import json
+import math
 import re
 import zipfile
 
@@ -57,7 +59,26 @@ def manifest(cfg, mid) -> dict:
         "sha256": _sha256(onnx),
         "onnx_bytes": onnx.stat().st_size,
         "producer": "yolo-cam-trainer",
+        **thresholds_of(meta),
     }
+
+
+def thresholds_of(meta) -> dict:
+    """Optional per-object confidence thresholds (trainer V5+): {"thresholds": {class: float}, "threshold_info": {...}}.
+    Top-level OPTIONAL keys: every detector validator (V1-V4 included) keeps unknown manifest keys and does not check
+    them, so older detectors install the package unchanged and simply use their Conf slider. Omitted when the model
+    has none (trained before V5, or the computation failed)."""
+    thr = meta.get("thresholds")
+    names = set(meta.get("classes") or [])
+    if not isinstance(thr, dict):
+        return {}
+    thr = {k: float(v) for k, v in thr.items() if k in names and isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)}
+    if not thr:
+        return {}
+    out = {"thresholds": thr}
+    if isinstance(meta.get("threshold_info"), dict):
+        out["threshold_info"] = meta["threshold_info"]
+    return out
 
 
 def build_package(cfg, mid) -> tuple[bytes, dict]:

@@ -102,3 +102,19 @@ test('fmtCheckTime: time only today, date + time otherwise', () => {
   assert.equal(L.fmtCheckTime('2026-12-13T13:21:05Z', '2026-12-14T18:00:00.000Z'), '2026-12-13 13:21');
   assert.equal(L.fmtCheckTime(null, '2026-12-14T18:00:00.000Z'), 'not yet');
 });
+
+test('thresholdView: Results card "Detection thresholds" (V5 models only)', () => {
+  assert.equal(L.thresholdView({ name: 'old', classes: ['pen'] }), null);                       // trained before V5
+  const m = { classes: ['Pen', 'Mouse'], thresholds: { Pen: 0.52, Mouse: 0.35 }, threshold_info: { basis: 'validation_session', classes: {
+    Pen: { threshold: 0.52, precision: 0.91, recall: 0.86, f1: 0.88, val_instances: 40, status: 'ok' },
+    Mouse: { threshold: 0.35, precision: 1, recall: 0.5, f1: 0.66, val_instances: 5, status: 'not_enough_data' } } } };
+  const v = L.thresholdView(m);
+  assert.equal(v.error, ''); assert.equal(v.note, '');
+  assert.deepEqual(v.rows.map(r => [r.cls, r.threshold, r.precision, r.recall, r.instances, r.status]),
+    [['Pen', 0.52, 0.91, 0.86, 40, 'ok'], ['Mouse', 0.35, 1, 0.5, 5, 'not_enough_data']]);
+  assert.match(v.rows[1].statusText, /default/);
+  const held = L.thresholdView(Object.assign({}, m, { threshold_info: Object.assign({}, m.threshold_info, { basis: 'held_out_frames' }) }));
+  assert.match(held.note, /^estimated on frames from the training recording - record a validation video on another background/);
+  const err = L.thresholdView({ classes: ['Pen'], threshold_info: { error: 'RuntimeError: boom' } });
+  assert.deepEqual(err.rows, []); assert.match(err.error, /boom/); assert.match(err.error, /Conf slider/);
+});

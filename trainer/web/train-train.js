@@ -3,13 +3,16 @@
 (function () {
   'use strict';
   var TU = TrainUI, L = TU.L, api = TU.api, h = TU.h, S = TU.S, TC = window.TrainCharts;
-  var DEF = { name: '', imgsz: 480, epochs: 60, batch: 8, patience: 15, freeze: 10, base: 'yolo26n-seg.pt', time_hours: '', workers: 2, copy: 3, bgfrac: 0.1, flip: true, hsv: true, smin: 0.6, smax: 1.4, rot: 15 };
+  var DEF = { name: '', imgsz: 480, epochs: 60, batch: 8, patience: 15, freeze: 10, base: 'yolo26n-seg.pt', time_hours: '', workers: 2, copy: 3, bgfrac: 0.1, flip: true, hsv: true, smin: 0.6, smax: 1.4, rot: 15, realistic: true, shadow: 0.35 };
   function loadSet() { try { return Object.assign({}, DEF, JSON.parse(localStorage.getItem('yc_settings') || '{}')); } catch (e) { return Object.assign({}, DEF); } }
   function saveSet(s) { try { localStorage.setItem('yc_settings', JSON.stringify(s)); } catch (e) { /* ignore */ } }
   var STATE_PILL = { queued: 'info', preparing: 'info', training: 'info', exporting: 'info', done: 'ok', failed: 'bad', cancelled: 'warn', interrupted: 'warn' };
   var f2 = function (v, d) { return v == null || !isFinite(v) ? '–' : (+v).toFixed(d == null ? 3 : d); };
 
-  function augOf(s) { return { copy_paste_per_image: +s.copy, bg_only_fraction: +s.bgfrac, flip: !!s.flip, hsv: !!s.hsv, scale_range: [+s.smin, +s.smax], rotate_deg: +s.rot }; }
+  function augOf(s) {
+    return { copy_paste_per_image: +s.copy, bg_only_fraction: +s.bgfrac, flip: !!s.flip, hsv: !!s.hsv, scale_range: [+s.smin, +s.smax], rotate_deg: +s.rot,
+      realistic_paste: s.realistic !== false, shadow_prob: s.shadow === '' || s.shadow == null || !isFinite(+s.shadow) ? 0.35 : +s.shadow };
+  }
 
   // ====================== TRAIN step ======================
   TU.steps.train = { render: function (root) {
@@ -121,7 +124,8 @@
       field('time_hours', 'Time limit (hours, optional)', 'number', { min: '0.05', max: '24', step: '0.05', placeholder: 'none' }), field('workers', 'Data workers', 'number', { min: '0', max: '8' }),
       field('copy', 'Copy-paste per image', 'number', { min: '0', max: '10' }), field('bgfrac', 'Background-only fraction', 'number', { min: '0', max: '0.5', step: '0.05' }),
       field('smin', 'Scale min', 'number', { min: '0.2', max: '1', step: '0.1' }), field('smax', 'Scale max', 'number', { min: '1', max: '3', step: '0.1' }), field('rot', 'Rotate (deg)', 'number', { min: '0', max: '90' }),
-      field('flip', 'Flips', 'checkbox'), field('hsv', 'Colour jitter', 'checkbox')));
+      field('flip', 'Flips', 'checkbox'), field('hsv', 'Colour jitter', 'checkbox'),
+      field('realistic', 'Realistic pasting', 'checkbox'), field('shadow', 'Shadow probability', 'number', { min: '0', max: '1', step: '0.05' })));
     TU.put(prof, advBox);
     if (!set.name) { set.__auto = true; } nameDefault();
     fld.name && fld.name.addEventListener('input', function () { set.__auto = false; });
@@ -333,6 +337,15 @@
         }))));
       TU.put(card, h('p', { class: 'small muted', text: 'Scores are measured on the validation images' + (m.dataset_counts && m.dataset_counts.val_background != null ? '' : '') + '. The trainer reports overall scores only (not per class); with several classes the dataset counts below show how balanced they were.' }));
       if (cn) TU.put(card, h('table', { class: 't' }, h('thead', null, h('tr', null, ['Class', 'Training instances (incl. augmented)', 'Validation instances'].map(function (x) { return h('th', { text: x }); }))), h('tbody', null, Object.keys(cn).map(function (c) { var x = cn[c]; return h('tr', null, h('td', { text: c }), h('td', { text: x.train != null ? x.train : (x.train_original || 0) + (x.train_augmented || 0) }), h('td', { text: x.val != null ? x.val : (x.val_original != null ? x.val_original : '–') })); }))));
+      var tv = L.thresholdView(m);
+      if (tv) {
+        TU.put(card, h('h3', { text: 'Detection thresholds' }));
+        if (tv.error) TU.put(card, h('p', { class: 'small muted', id: 'thrError', text: tv.error }));
+        if (tv.rows.length) TU.put(card, h('table', { class: 't', id: 'thrTbl' }, h('thead', null, h('tr', null, ['Class', 'Threshold', 'Precision', 'Recall', 'Validation instances', 'Status'].map(function (x) { return h('th', { text: x }); }))),
+          h('tbody', null, tv.rows.map(function (r) { return h('tr', null, h('td', { text: r.cls }), h('td', null, h('b', { text: f2(r.threshold, 2) })), h('td', { text: f2(r.precision, 2) }), h('td', { text: f2(r.recall, 2) }), h('td', { text: r.instances != null ? r.instances : '–' }), h('td', { text: r.statusText })); }))),
+          h('p', { class: 'small muted', text: 'Each object gets its own confidence threshold (best balance of precision and recall on the validation images). Detectors use it automatically; their Conf slider shifts all thresholds together.' }));
+        if (tv.note) TU.put(card, h('p', { class: 'small', id: 'thrNote', style: { color: '#8a5a00' }, text: 'Note: ' + tv.note + '.' }));
+      }
       return card;
     }
     (async function () {
