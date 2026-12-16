@@ -77,10 +77,63 @@ test('per-object thresholds: effective value per class id = t + slider - 0.35, c
   assert.equal(D.classThresholds(null, 0.35), null);
 });
 test('per-object thresholds: note next to the Conf slider', () => {
-  assert.equal(D.thresholdNote(thrModel), 'Auto per object (Pen 0.52, Mouse 0.31) · slider shifts all');
+  assert.equal(D.thresholdNote(thrModel), 'Auto per object (learned) · slider shifts all');
   assert.equal(D.thresholdNote(resp.models[2]), '');
   assert.equal(D.thresholdNote(resp.models[0]), '');
-  const many = { kind: 'custom', classes: ['a', 'b', 'c', 'd', 'e', 'f'], thresholds: { a: 0.5, b: 0.4, c: 0.3, d: 0.2, e: 0.6, f: 0.7 } };
-  assert.equal(D.thresholdNote(many), 'Auto per object (a 0.50, b 0.40, c 0.30, d 0.20, +2 more) · slider shifts all');
+  assert.equal(D.thresholdNote(thrModel, { Pen: 0.6, Ghost: 0.2 }), '1 manual · slider shifts the others');
+  assert.equal(D.thresholdNote(resp.models[2], { bottle: 0.6 }), '1 manual · slider shifts the others');
+  assert.equal(D.thresholdNote(resp.models[2], { bottle: 0.6, cup: 0.4 }), 'All objects set manually · slider not used');
+  assert.equal(D.thresholdNote(resp.models[0], { x: 0.5 }), '');                     // COCO: no per-object values
   assert.equal(D.hasThresholds(thrModel), true); assert.equal(D.hasThresholds(resp.models[2]), false);
+});
+
+// ---- per-object overrides (V6 Settings "Per object") ----
+test('per-object overrides: effective thresholds, manual values not shifted, stale / bad ignored', () => {
+  const ov = { Pen: 0.7, Ghost: 0.9, Mouse: 'x' };
+  close(D.classThresholds(thrModel, 0.35, ov), [0.7, 0.31, 0.35]);
+  close(D.classThresholds(thrModel, 0.55, ov), [0.7, 0.51, 0.55]);                   // slider shifts only the automatic ones
+  close(D.classThresholds(thrModel, 0.35, { Cup: 1.4, Mouse: -1 }), [0.52, 0.05, 0.95]);   // clamped
+  close(D.classThresholds(resp.models[2], 0.4, { cup: 0.2 }), [0.4, 0.2]);           // model without learned values
+  assert.equal(D.classThresholds(resp.models[2], 0.4, { ghost: 0.2 }), null);        // only stale names: one threshold
+  assert.equal(D.classThresholds(resp.models[0], 0.4, { x: 0.2 }), null);            // COCO
+  assert.deepEqual(D.cleanOverrides(thrModel, ov), { Pen: 0.7 });
+  assert.deepEqual(D.cleanOverrides(thrModel, null), {});
+  assert.deepEqual(D.classConfMsg(thrModel, ov), { Pen: 0.7 });
+  assert.equal(D.classConfMsg(thrModel, { Ghost: 0.5 }), null);
+  const rows = D.perObjectRows(thrModel, 0.45, ov);
+  assert.deepEqual(rows.map(r => [r.name, +r.value.toFixed(2), +r.auto.toFixed(2), r.manual]), [['Pen', 0.7, 0.62, true], ['Mouse', 0.41, 0.41, false], ['Cup', 0.45, 0.45, false]]);
+  assert.deepEqual(D.perObjectRows(resp.models[0], 0.35, {}), []);
+  assert.deepEqual(D.perObjectRows(resp.models[2], 0.3, {}).map(r => r.value), [0.3, 0.3]);   // no learned values: the slider
+});
+
+test('per-object overrides: set / reset / reset all', () => {
+  let ov = D.setOverride({}, 'Pen', 0.456);
+  assert.deepEqual(ov, { Pen: 0.46 });
+  assert.deepEqual(D.setOverride(ov, 'Mouse', 1.2), { Pen: 0.46, Mouse: 0.95 });
+  assert.deepEqual(D.setOverride(ov, 'Mouse', NaN), { Pen: 0.46 });
+  const two = D.setOverride(ov, 'Cup', 0.2);
+  assert.deepEqual(D.resetOverride(two, 'Pen'), { Cup: 0.2 });
+  assert.deepEqual(two, { Pen: 0.46, Cup: 0.2 });                                    // helpers never mutate
+  close(D.classThresholds(thrModel, 0.35, D.resetOverride(two, 'Cup')), [0.46, 0.31, 0.35]);
+  assert.equal(D.classThresholds(resp.models[2], 0.35, {}), null);                   // reset all ({}) -> automatic
+});
+
+test('per-object overrides: persistence key per model line, load / save', () => {
+  const r1 = { id: 'custom:pm-r1', model_id: 'pm-r1', kind: 'custom', name: 'Pen+Mouse', key: 'pen-mouse', release: 1, classes: ['Pen', 'Mouse'] };
+  const r2 = Object.assign({}, r1, { id: 'custom:pm-r2', model_id: 'pm-r2', release: 2, classes: ['Pen'] });
+  assert.equal(D.overrideKey(r1), 'yc_objconf:key:pen-mouse');
+  assert.equal(D.overrideKey(r2), D.overrideKey(r1));                                // survives a new release of the line
+  assert.equal(D.overrideKey(resp.models[2]), 'yc_objconf:name:bottle');              // imported (no update key): by name
+  assert.equal(D.overrideKey({ kind: 'custom', model_id: 'x1' }), 'yc_objconf:id:x1');
+  assert.equal(D.overrideKey(resp.models[0]), null); assert.equal(D.overrideKey(null), null);
+  const mem = {}, st = { getItem: k => (k in mem ? mem[k] : null), setItem: (k, v) => { mem[k] = String(v); }, removeItem: k => { delete mem[k]; } };
+  D.saveOverrides(st, r1, { Pen: 0.6, Mouse: 0.2 });
+  assert.deepEqual(D.loadOverrides(st, r2), { Pen: 0.6, Mouse: 0.2 });
+  assert.deepEqual(D.cleanOverrides(r2, D.loadOverrides(st, r2)), { Pen: 0.6 });   // class gone in release 2: ignored
+  D.saveOverrides(st, r1, {});
+  assert.deepEqual(mem, {});                                                         // reset all removes the entry
+  mem['yc_objconf:name:bottle'] = '{bad'; assert.deepEqual(D.loadOverrides(st, resp.models[2]), {});
+  mem['yc_objconf:name:bottle'] = '[1,2]'; assert.deepEqual(D.loadOverrides(st, resp.models[2]), {});
+  assert.deepEqual(D.loadOverrides(st, resp.models[0]), {}); assert.deepEqual(D.loadOverrides(null, r1), {});
+  D.saveOverrides({ setItem() { throw new Error('quota'); }, removeItem() {} }, r1, { Pen: 0.5 });   // never throws
 });

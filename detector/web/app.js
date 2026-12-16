@@ -9,10 +9,39 @@ function stabOn() { return $('stab').value !== 'off'; }
 function sendConf() { return stabOn() ? Math.max(0.05, conf * tracker.preset().lowFactor) : conf; }
 function excl() { return DetectLib.excludeFor(model, noPerson); }   // COCO ids only: a custom model has its own class ids
 function curModel() { return DetectLib.find(models, model); }
-// per-object thresholds of the selected custom model (null: one threshold = the slider), indexed by class id
-function classThr() { return DetectLib.classThresholds(curModel(), conf); }
-function syncTracker() { tracker.configure({ stability: stabOn() ? $('stab').value : 'medium', threshold: conf, classThreshold: classThr(), exclude: excl() }); }
-function syncConfNote() { const t = DetectLib.thresholdNote(curModel()); $('confNote').textContent = t; $('confNote').hidden = !t; }
+// per-object overrides of the selected custom model's line ({class name: value}, localStorage); stale names are ignored
+let objOv = {}, objKey = null, poSig = '';
+function loadObjOv() { const m = curModel(), k = DetectLib.overrideKey(m); if (k === objKey) return false; objKey = k; objOv = DetectLib.loadOverrides(localStorage, m); return true; }
+// effective per-object thresholds of the selected custom model (learned / manual; null: one threshold = the slider), by class id
+function classThr() { return DetectLib.classThresholds(curModel(), conf, objOv); }
+function syncTracker() { loadObjOv(); tracker.configure({ stability: stabOn() ? $('stab').value : 'medium', threshold: conf, classThreshold: classThr(), exclude: excl() }); }
+function syncConfNote() { const t = DetectLib.thresholdNote(curModel(), objOv); $('confNote').textContent = t; $('confNote').hidden = !t; renderPerObj(); }
+// Settings "Per object": one slider per class of the selected custom model; rebuilt only when model / classes change
+function renderPerObj() {
+  const m = curModel(), rows = DetectLib.perObjectRows(m, conf, objOv), list = $('perObjList');
+  $('perObj').hidden = !rows.length;
+  const sig = rows.length ? m.id + '\n' + rows.map(r => r.name).join('\n') : '';
+  if (sig !== poSig) {
+    poSig = sig; list.textContent = '';
+    for (const r of rows) {
+      const row = el('span', 'po'), inp = el('input'), name = r.name;
+      inp.type = 'range'; inp.min = '0.05'; inp.max = '0.95'; inp.step = '0.01'; inp.setAttribute('aria-label', name + ' confidence');
+      inp.oninput = () => setObj(DetectLib.setOverride(objOv, name, parseFloat(inp.value)));
+      const auto = el('button', null, 'auto'); auto.title = 'Back to automatic'; auto.onclick = () => setObj(DetectLib.resetOverride(objOv, name));
+      const nm = el('span', 'pon', name); nm.title = name;
+      row.append(nm, inp, el('b'), el('small', 'pom', 'manual'), auto);
+      list.append(row);
+    }
+  }
+  rows.forEach((r, i) => {
+    const row = list.children[i]; if (!row) return;
+    const [, inp, val, mark, auto] = row.children;
+    if (document.activeElement !== inp || !r.manual) inp.value = r.value;
+    val.textContent = r.value.toFixed(2); mark.hidden = auto.hidden = !r.manual; row.classList.toggle('manual', r.manual);
+  });
+  $('perObjReset').hidden = !rows.some(r => r.manual);
+}
+function setObj(ov) { objOv = ov; DetectLib.saveOverrides(localStorage, curModel(), objOv); syncTracker(); syncConfNote(); sendCfg(); }
 let errN = 0, errT = 0, rec = null, lastReplyAt = 0, drawErrAt = 0, lastBlob = null;
 let frames = [], lat = 0, reconnectT = null, noPerson = true, bright = parseFloat(localStorage.getItem('yc_bright') || '1.4');
 
@@ -49,8 +78,9 @@ function connect() {
   };
   ws.onerror = () => ws.close();
 }
-// slider: lets the detector scale per-object thresholds by the same stabiliser factor as conf (sendConf)
-function sendCfg() { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'config', model, conf: sendConf(), slider: conf, exclude: excl() })); }
+// slider: lets the detector scale per-object thresholds by the same stabiliser factor as conf (sendConf);
+// class_conf: the user's manual per-object values (scaled the same way by the detector)
+function sendCfg() { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'config', model, conf: sendConf(), slider: conf, class_conf: DetectLib.classConfMsg(curModel(), objOv), exclude: excl() })); }
 
 function pump() {
   if (!running || busy || !ws || ws.readyState !== 1 || v.readyState < 2 || !v.videoWidth) return;
@@ -134,7 +164,7 @@ function dbgTick(list) {
 }
 const dbgT0 = performance.now();
 function startRec() {
-  rec = { t0: performance.now(), frames: [], meta: { model, slider: conf, sentConf: sendConf(), stability: stabOn() ? $('stab').value : 'off', exclude: excl(), mirror, brightness: bright, ua: navigator.userAgent, started: new Date().toISOString() } };
+  rec = { t0: performance.now(), frames: [], meta: { model, slider: conf, sentConf: sendConf(), classConf: DetectLib.classConfMsg(curModel(), objOv), stability: stabOn() ? $('stab').value : 'off', exclude: excl(), mirror, brightness: bright, ua: navigator.userAgent, started: new Date().toISOString() } };
   recBtn.textContent = 'Stop & save'; rec.timer = setTimeout(finishRec, 20000);
 }
 // each frame also keeps the exact JPEG that was sent to the detector (base64) so real scenes can be re-run offline with other models/settings
@@ -213,7 +243,7 @@ async function refreshModels() {
     models = await r.json(); allowImport = !!models.allow_import;
     const st = DetectLib.reconcile(models, model);
     if (st.fellBack) { setModel(st.model); toast('The selected custom model is no longer installed - back to COCO Fast.'); }
-    fillModels(); syncTracker(); syncConfNote();
+    fillModels(); const ovChanged = loadObjOv(); syncTracker(); syncConfNote(); if (ovChanged) sendCfg();
   } catch (e) { /* detector restarting: keep the last known list */ }
 }
 function modelsLoop() { clearTimeout(modelsT); if (!document.hidden) refreshModels(); modelsT = setTimeout(modelsLoop, 10000); }
@@ -314,7 +344,8 @@ async function applyUpdate(key, release) {
   } finally { applying = null; renderUpdates(); }
 }
 $('versionsBtn').onclick = () => { showVersions = !showVersions; renderUpdates(); if (showVersions) refreshUpdates(); };
-$('conf').oninput = e => { conf = parseFloat(e.target.value); $('confV').textContent = conf.toFixed(2); syncTracker(); sendCfg(); };
+$('conf').oninput = e => { conf = parseFloat(e.target.value); $('confV').textContent = conf.toFixed(2); syncTracker(); syncConfNote(); sendCfg(); };
+$('perObjReset').onclick = () => setObj({});
 $('noPerson').onchange = e => { noPerson = e.target.checked; syncTracker(); sendCfg(); draw(); };
 function setBright(x) { bright = x; v.style.setProperty('--b', x); $('bright').value = x; $('brightV').textContent = x.toFixed(1); localStorage.setItem('yc_bright', x); }
 $('bright').oninput = e => setBright(parseFloat(e.target.value));

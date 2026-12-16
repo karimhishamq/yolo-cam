@@ -4,7 +4,10 @@
                             frames, one at a time; reply per frame {w,h,ms,model,dets:[{x1,y1,x2,y2,conf,cls,name,poly}]}
                             (custom adds model_id, classes) or {"error": ...}. Optional "slider" (V5 page): the user's Conf
                             slider when "conf" was lowered for the stabiliser. Custom models with per-object thresholds
-                            (manifest "thresholds") filter per class: clamp(t_c + slider - 0.35, 0.05, 0.95) x conf/slider
+                            (manifest "thresholds") filter per class: clamp(t_c + slider - 0.35, 0.05, 0.95) x conf/slider.
+                            Optional "class_conf" (V6 page, custom models): {class name: threshold} set by the user per
+                            object; replaces that rule for the listed classes: clamp(value, 0.05, 0.95) x conf/slider
+                            (unknown names / non-numbers ignored; sent with "conf", absent = none)
   GET  /api/detect/models   built-in COCO models + installed custom models
   GET  /api/detect/info     service summary;  GET /api/detect/health  200 once the built-in models are loaded
   GET  /detect/             Detect UI (static files from ../web);  /  -> /detect/
@@ -176,6 +179,21 @@ def parse_conf(value, prev):
     except (TypeError, ValueError):
         return prev
     return min(max(v, 0.01), 0.99) if math.isfinite(v) else prev
+
+
+MAX_CLASS_CONF = 1000   # entries read from a client's class_conf map
+
+
+def parse_class_conf(value):
+    """Client per-object thresholds {class name: number} -> {name: float in [0.05, 0.95]}. Anything that is not a
+    finite number (bool, string, NaN, ...) is dropped; a non-dict gives {}. Never raises."""
+    out = {}
+    if not isinstance(value, dict):
+        return out
+    for k, v in list(value.items())[:MAX_CLASS_CONF]:
+        if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
+            out[k] = min(max(float(v), 0.05), 0.95)
+    return out
 
 
 def parse_exclude(value, prev):
@@ -501,7 +519,7 @@ def create_app(settings: Settings | None = None, loader=None, update_transport=N
             return
         await ws.accept()
         loop = asyncio.get_running_loop()
-        cfg = {"model": "fast", "conf": 0.35, "slider": None, "exclude": frozenset()}
+        cfg = {"model": "fast", "conf": 0.35, "slider": None, "class_conf": {}, "exclude": frozenset()}
         cur = {"sel": None, "det": None, "entry": None}           # resolved custom model of this connection
 
         async def custom_det(sel):
@@ -535,6 +553,8 @@ def create_app(settings: Settings | None = None, loader=None, update_transport=N
                         if "conf" in m:
                             cfg["conf"] = parse_conf(m["conf"], cfg["conf"])
                             cfg["slider"] = parse_conf(m.get("slider"), None)       # optional (V5 page): the user's slider value
+                        if "conf" in m or "class_conf" in m:
+                            cfg["class_conf"] = parse_class_conf(m.get("class_conf"))   # optional (V6 page): per-object values
                         cfg["exclude"] = parse_exclude(m.get("exclude"), cfg["exclude"])
                     continue
                 if data is None:
@@ -551,7 +571,7 @@ def create_app(settings: Settings | None = None, loader=None, update_transport=N
                     if det is None:
                         res = {"error": "custom model unavailable", "model": model}
                     else:
-                        cc = class_conf(entry["classes"], entry.get("thresholds"), cfg["conf"], cfg["slider"])
+                        cc = class_conf(entry["classes"], entry.get("thresholds"), cfg["conf"], cfg["slider"], cfg["class_conf"])
                         res = await loop.run_in_executor(pool, infer, det, data, cfg["conf"], frozenset(), cc)
                         if "error" not in res:
                             res = {"w": res["w"], "h": res["h"], "ms": res["ms"], "model": "custom", "model_id": entry["id"],

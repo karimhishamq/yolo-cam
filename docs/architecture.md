@@ -283,8 +283,17 @@ A zip with exactly these two members at the root, nothing else (no folders, no c
   exclude unchanged). The WS config may carry `slider` next to `conf`: when the stabiliser asks for `conf = slider x
   low-factor`, every per-class threshold is scaled by the same `conf/slider` (old clients send no `slider` -> factor 1).
   COCO models and custom models without thresholds behave exactly as before. `GET /api/detect/models` exposes
-  `thresholds` per custom model (null if none); the Settings panel shows "Auto per object (Pen 0.52, Mouse 0.31) · slider
-  shifts all" next to Conf and the client tracker uses the same per-class thresholds for its show/hold hysteresis.
+  `thresholds` per custom model (null if none) and the client tracker uses the same per-class thresholds for its
+  show/hold hysteresis.
+- Per-object sliders (detector V6): Settings lists one slider (0.05..0.95) per class of the selected custom model, starting
+  at its automatic value (rule above; the slider value for models without thresholds). Moving one makes it a manual
+  value ("manual" mark, "auto" resets one, "Reset all to automatic" all); manual values are not shifted by the Conf
+  slider. Stored in localStorage `yc_objconf:key:<update key>` (update-managed models: survives new releases of the
+  line), else `yc_objconf:name:<model name>`, as `{class name: value}`; names the model no longer has are ignored.
+  The WS config carries them as optional `class_conf: {class name: value}` (sent with `conf`; absent = none, old pages
+  behave exactly as before): the server uses `clamp(value, 0.05, 0.95) x conf/slider` for listed classes and the rule
+  above for the others; unknown names / non-numbers are ignored; COCO models ignore it. The tracker gets the same
+  effective value per class. COCO models have no per-object list.
 - Same `id` = same model; reinstalling needs `--replace` (`?replace=true`). A retrained model gets a new id (the update
   server's model **key** links the releases of one model line, see above).
 

@@ -156,3 +156,18 @@ test('per-object thresholds: each class is shown against its own threshold', () 
   assert.deepStrictEqual(tr.visible(t2).map(o => o.cls), [1]);
   assert.ok(Math.abs(mk({ classThreshold: [0.5] }).lowThreshold() - 0.35 * 0.6) < 1e-9); // default low stays slider-based
 });
+
+test('per-object overrides: the tracker uses each class\'s effective (manual or automatic) threshold', () => {
+  const D = require('../../web/detectlib.js');
+  const m = { id: 'custom:m', kind: 'custom', name: 'm', classes: ['a', 'b', 'c'], thresholds: { b: 0.6 } };
+  const dets = () => [det(0, 0, 0.45, 1), det(300, 300, 0.3, 2)];
+  // automatic: b needs 0.6 -> hidden; c follows the slider 0.35 -> hidden
+  let tr = mk({ classThreshold: D.classThresholds(m, 0.35, {}) });
+  assert.deepStrictEqual(tr.visible(run(tr, 8, 150, dets)).map(o => o.cls), []);
+  // manual b 0.4 and c 0.25: both shown; the slider moving up does not shift them
+  tr = mk({ threshold: 0.5, classThreshold: D.classThresholds(m, 0.5, { b: 0.4, c: 0.25 }) });
+  assert.deepStrictEqual(tr.visible(run(tr, 8, 150, dets)).map(o => o.cls).sort(), [1, 2]);
+  // reset b to automatic at slider 0.5 -> b needs 0.75 again
+  tr = mk({ threshold: 0.5, classThreshold: D.classThresholds(m, 0.5, D.resetOverride({ b: 0.4, c: 0.25 }, 'b')) });
+  assert.deepStrictEqual(tr.visible(run(tr, 8, 150, dets)).map(o => o.cls), [2]);
+});

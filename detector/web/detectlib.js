@@ -34,19 +34,66 @@
     var t = m && m.kind === 'custom' && m.thresholds;
     return !!t && typeof t === 'object' && (m.classes || []).some(function (n) { return num(t[n]); });
   }
-  // effective threshold per class id at Conf slider `slider` (same formula as the detector: t + slider - 0.35, clamped
-  // to 0.05..0.95; classes without a value use the slider), or null for COCO / models without thresholds
-  function classThresholds(m, slider) {
-    if (!hasThresholds(m)) return null;
-    return (m.classes || []).map(function (n) { var t = m.thresholds[n]; return num(t) ? Math.min(Math.max(t + slider - DEFAULT_CONF, 0.05), 0.95) : slider; });
+  // automatic threshold of class `name` at Conf slider `slider` (same formula as the detector: t + slider - 0.35, clamped
+  // to 0.05..0.95; classes without a learned value use the slider)
+  function autoThreshold(m, name, slider) {
+    var t = m && m.thresholds && m.thresholds[name];
+    return num(t) ? Math.min(Math.max(t + slider - DEFAULT_CONF, 0.05), 0.95) : slider;
   }
-  // note next to the Conf slider: "Auto per object (Pen 0.52, Mouse 0.31) · slider shifts all" ('' = no note)
-  function thresholdNote(m, max) {
-    if (!hasThresholds(m)) return '';
-    max = max || 4;
-    var items = (m.classes || []).filter(function (n) { return num(m.thresholds[n]); }).map(function (n) { return n + ' ' + m.thresholds[n].toFixed(2); });
-    var more = items.length > max ? ', +' + (items.length - max) + ' more' : '';
-    return 'Auto per object (' + items.slice(0, max).join(', ') + more + ') · slider shifts all';
+  // ---- per-object overrides set by the user (custom models only; {class name: 0.05..0.95}, kept in localStorage) ----
+  function clamp01(v) { return Math.min(Math.max(v, 0.05), 0.95); }
+  // the user's overrides that apply to model m: known classes, finite numbers (clamped); stale names are ignored
+  function cleanOverrides(m, ov) {
+    var out = {};
+    if (!m || m.kind !== 'custom' || !ov || typeof ov !== 'object') return out;
+    (m.classes || []).forEach(function (n) { if (Object.prototype.hasOwnProperty.call(ov, n) && num(ov[n])) out[n] = clamp01(ov[n]); });
+    return out;
+  }
+  // localStorage key of a model line: update-managed models by their update key (survives new releases), imported
+  // ones by their name; null for COCO
+  function overrideKey(m) {
+    if (!m || m.kind !== 'custom') return null;
+    return 'yc_objconf:' + (m.key ? 'key:' + m.key : m.name ? 'name:' + m.name : 'id:' + m.model_id);
+  }
+  function loadOverrides(storage, m) {
+    var k = overrideKey(m), v = null;
+    if (!k || !storage) return {};
+    try { v = JSON.parse(storage.getItem(k) || 'null'); } catch (e) { v = null; }
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  }
+  // stale names (classes the model no longer has) are kept: they apply again if the class comes back
+  function saveOverrides(storage, m, ov) {
+    var k = overrideKey(m);
+    if (!k || !storage) return;
+    try { if (ov && Object.keys(ov).length) storage.setItem(k, JSON.stringify(ov)); else storage.removeItem(k); } catch (e) { /* storage full / blocked */ }
+  }
+  function setOverride(ov, name, v) { var o = Object.assign({}, ov); if (num(v)) o[name] = clamp01(Math.round(v * 100) / 100); return o; }
+  function resetOverride(ov, name) { var o = Object.assign({}, ov); delete o[name]; return o; }
+  // effective threshold per class id at Conf slider `slider` (overrides first, then the automatic rule), or null for
+  // COCO / custom models without learned thresholds and without overrides (one threshold = the slider)
+  function classThresholds(m, slider, ov) {
+    var o = cleanOverrides(m, ov);
+    if (!hasThresholds(m) && !Object.keys(o).length) return null;
+    return (m.classes || []).map(function (n) { return n in o ? o[n] : autoThreshold(m, n, slider); });
+  }
+  // rows of the Settings "Per object" list: [{name, value, auto, manual}] (custom models only)
+  function perObjectRows(m, slider, ov) {
+    if (!m || m.kind !== 'custom') return [];
+    var o = cleanOverrides(m, ov);
+    return (m.classes || []).map(function (n) {
+      var a = autoThreshold(m, n, slider);
+      return { name: n, value: n in o ? o[n] : a, auto: a, manual: n in o };
+    });
+  }
+  // what the page sends as "class_conf": the overrides that apply to m (null when none)
+  function classConfMsg(m, ov) { var o = cleanOverrides(m, ov); return Object.keys(o).length ? o : null; }
+  // note next to the Conf slider ('' = no note)
+  function thresholdNote(m, ov) {
+    if (!m || m.kind !== 'custom') return '';
+    var k = Object.keys(cleanOverrides(m, ov)).length, n = (m.classes || []).length;
+    if (k && k >= n) return 'All objects set manually · slider not used';
+    if (k) return k + ' manual · slider shifts the others';
+    return hasThresholds(m) ? 'Auto per object (learned) · slider shifts all' : '';
   }
   function find(resp, id) { return ((resp && resp.models) || []).filter(function (m) { return m.id === id; })[0] || null; }
   // stats line: "custom: bottle" for custom replies, the COCO key otherwise
@@ -103,5 +150,7 @@
     return e ? String(e) : 'Update failed (HTTP ' + status + ').';
   }
   return { fmtBytes: fmtBytes, updateItems: updateItems, versionRows: versionRows, switchPrompt: switchPrompt, updateError: updateError,
-    isCoco: isCoco, excludeFor: excludeFor, hasThresholds: hasThresholds, classThresholds: classThresholds, thresholdNote: thresholdNote, modelOptions: modelOptions, reconcile: reconcile, find: find, replyLabel: replyLabel, importError: importError };
+    isCoco: isCoco, excludeFor: excludeFor, hasThresholds: hasThresholds, classThresholds: classThresholds, thresholdNote: thresholdNote,
+    autoThreshold: autoThreshold, cleanOverrides: cleanOverrides, overrideKey: overrideKey, loadOverrides: loadOverrides, saveOverrides: saveOverrides,
+    setOverride: setOverride, resetOverride: resetOverride, perObjectRows: perObjectRows, classConfMsg: classConfMsg, modelOptions: modelOptions, reconcile: reconcile, find: find, replyLabel: replyLabel, importError: importError };
 });

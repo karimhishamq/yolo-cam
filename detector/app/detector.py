@@ -72,20 +72,31 @@ def decode(out, conf, nms_iou=0.45, return_coeffs=False):
 DEFAULT_CONF = 0.35  # the Conf slider's default position: per-object thresholds apply unchanged there
 
 
-def class_conf(classes, thresholds, conf, slider=None):
-    """Effective confidence threshold per class id for a custom model with per-object thresholds, else None.
+def class_conf(classes, thresholds, conf, slider=None, overrides=None):
+    """Effective confidence threshold per class id for a custom model with per-object thresholds or per-object
+    overrides from the page, else None.
 
     For class c with threshold t_c: clamp(t_c + (slider - 0.35), 0.05, 0.95) - at the default slider position the
     computed thresholds apply exactly; moving the slider shifts every object. Classes without a threshold use `conf`.
-    `conf` is what the client asked the server to return; `slider` the user's slider value (default: conf). A client
-    whose stabiliser asks for a lower conf than its slider (conf = slider * lowFactor) gets every per-class threshold
-    scaled by the same factor, so its tracker can apply the same hysteresis per object."""
-    if not thresholds or not classes:
+    `overrides` ({class name: value}, already validated, see server.parse_class_conf) are the user's own per-object
+    values: they replace that rule for the listed classes (clamped to 0.05..0.95, not shifted by the slider); unknown
+    names are ignored. `conf` is what the client asked the server to return; `slider` the user's slider value (default:
+    conf). A client whose stabiliser asks for a lower conf than its slider (conf = slider * lowFactor) gets every
+    per-class threshold (overrides included) scaled by the same factor, so its tracker can apply the same hysteresis
+    per object."""
+    if not classes:
         return None
+    ov = {n: v for n, v in (overrides or {}).items() if n in classes}
+    if not thresholds and not ov:
+        return None
+    thresholds = thresholds or {}
     slider = conf if slider is None else slider
     f = conf / slider if slider > 0 else 1.0
     out = []
     for name in classes:
+        if name in ov:
+            out.append(min(max(ov[name], 0.05), 0.95) * f)
+            continue
         t = thresholds.get(name)
         out.append(conf if t is None else min(max(t + (slider - DEFAULT_CONF), 0.05), 0.95) * f)
     return out

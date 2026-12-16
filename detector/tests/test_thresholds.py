@@ -140,3 +140,59 @@ def test_models_endpoint_and_ws_use_per_object_thresholds(client, env):  # noqa:
         assert _frame(ws, jpg(640, 480))["dets"] == []
         ws.send_text(json.dumps({"type": "config", "model": "fast", "conf": 0.35, "slider": 0.35}))
         assert _frame(ws, jpg(640, 480))["dets"][0]["name"] == "person"        # COCO unaffected
+
+
+# ---------------- per-object overrides from the page (V6: "class_conf") ----------------
+def test_parse_class_conf_validates_and_clamps():
+    from app.server import parse_class_conf
+    assert parse_class_conf({"pen": 0.6, "mouse": 2, "cup": -1, "x": "0.5", "y": True, "z": float("nan"), "w": None, 3: 0.5}) == \
+        {"pen": 0.6, "mouse": 0.95, "cup": 0.05}
+    for bad in (None, [], "x", 0.5, [["pen", 0.5]]):
+        assert parse_class_conf(bad) == {}
+
+
+def test_class_conf_with_overrides():
+    cls = ["pen", "mouse", "cup"]
+    thr = {"pen": 0.52, "mouse": 0.31}
+    # absent / empty overrides: exactly the V5 rule
+    assert D.class_conf(cls, thr, 0.35, None, None) == D.class_conf(cls, thr, 0.35) == D.class_conf(cls, thr, 0.35, overrides={})
+    assert D.class_conf(cls, None, 0.35, overrides={"ghost": 0.8}) is None          # unknown names ignored
+    # override replaces the rule for that class and is NOT shifted by the slider; the others still are
+    assert D.class_conf(cls, thr, 0.35, overrides={"pen": 0.7}) == pytest.approx([0.7, 0.31, 0.35])
+    assert D.class_conf(cls, thr, 0.55, overrides={"pen": 0.7}) == pytest.approx([0.7, 0.51, 0.55])
+    assert D.class_conf(cls, thr, 0.35, overrides={"cup": 0.99, "mouse": 0.0}) == pytest.approx([0.52, 0.05, 0.95])   # clamped
+    # model without learned thresholds: overrides alone make a per-class list
+    assert D.class_conf(cls, None, 0.4, overrides={"mouse": 0.2}) == pytest.approx([0.4, 0.2, 0.4])
+    # stabiliser: conf = slider * 0.6 -> overrides scaled by the same factor
+    assert D.class_conf(cls, thr, 0.21, 0.35, {"pen": 0.8}) == pytest.approx([0.8 * 0.6, 0.31 * 0.6, 0.21])
+    assert D.class_conf(cls, None, 0.21, 0.35, {"cup": 0.5}) == pytest.approx([0.21, 0.21, 0.5 * 0.6])
+
+
+def test_ws_class_conf_overrides(client, env):  # noqa: F811
+    # fake model: one 'cup' (class 1) detection with score 0.9
+    _install(env, "m1", classes=("bottle", "cup"), cls=1, thresholds={"cup": 0.95, "bottle": 0.2})
+    _install(env, "m0", classes=("bottle", "cup"), cls=1)
+    names = lambda r: [d["name"] for d in r["dets"]]  # noqa: E731
+    with client.websocket_connect("/api/detect/ws") as ws:
+        def cfg(**kw):
+            ws.send_text(json.dumps({"type": "config", **kw}))
+            return names(_frame(ws, jpg(640, 480)))
+        assert cfg(model="custom:m1", conf=0.35) == []                                    # learned cup 0.95
+        assert cfg(model="custom:m1", conf=0.35, slider=0.35, class_conf={"cup": 0.8}) == ["cup"]   # manual 0.8
+        assert cfg(model="custom:m1", conf=0.35, slider=0.35, class_conf={"cup": 1.5}) == []        # clamped to 0.95
+        assert cfg(model="custom:m1", conf=0.35, slider=0.35, class_conf={"cup": "0.1", "ghost": 0.1}) == []   # bad / unknown ignored
+        assert cfg(model="custom:m1", conf=0.35, slider=0.35, class_conf=[0.1, 0.1]) == []                 # not a map: ignored
+        assert cfg(model="custom:m1", conf=0.35, slider=0.35, class_conf=None) == []
+        # a manual value is not shifted by the slider: slider 0.95 would push cup far above 0.9
+        assert cfg(model="custom:m1", conf=0.95, class_conf={"cup": 0.85}) == ["cup"]
+        # stabiliser: conf = 0.6 * slider; manual 0.95 (clamped) scaled to 0.57 <= 0.9
+        assert cfg(model="custom:m1", conf=0.21, slider=0.35, class_conf={"cup": 0.95}) == ["cup"]
+        assert cfg(model="custom:m1", conf=0.35, slider=0.35, class_conf={"cup": 0.95}) == []
+        # config without class_conf: back to the V5 rule (old pages)
+        assert cfg(model="custom:m1", conf=0.35) == []
+        # model without learned thresholds: an override still applies
+        assert cfg(model="custom:m0", conf=0.35) == ["cup"]
+        assert cfg(model="custom:m0", conf=0.35, slider=0.35, class_conf={"cup": 0.92}) == []
+        assert cfg(model="custom:m0", conf=0.35, slider=0.35, class_conf={"bottle": 0.92}) == ["cup"]
+        # COCO ignores class_conf
+        assert cfg(model="fast", conf=0.35, slider=0.35, class_conf={"person": 0.95}) == ["person"]
