@@ -258,7 +258,8 @@ A zip with exactly these two members at the root, nothing else (no folders, no c
  "thresholds": {"bottle": 0.52, "cup": 0.31},
  "threshold_info": {"basis": "validation_session", "method": "...", "default": 0.35, "min_instances": 8, "val_images": 40,
                     "classes": {"bottle": {"threshold": 0.52, "precision": 0.93, "recall": 0.88, "f1": 0.9,
-                                           "val_instances": 20, "status": "ok", "basis": "validation_session"}, "...": {}}}}
+                                           "val_instances": 20, "status": "ok", "basis": "validation_session",
+                                           "plateau": [0.31, 0.74], "capped": false}, "...": {}}}}
 ```
 - Required: `schema_version` (1), `id` (`[A-Za-z0-9][A-Za-z0-9._-]{0,79}`, also the install dir), `name`, `version`
   (string; the trainer derives it from the creation time), `classes` (unique names; class index = position), `imgsz`,

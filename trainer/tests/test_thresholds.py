@@ -26,22 +26,24 @@ def test_box_iou():
     assert abs(T.box_iou([0, 0, 2, 1], [1, 0, 3, 1]) - 1 / 3) < 1e-9
 
 
-def test_perfect_detections_pick_highest_threshold_tie_and_clamp():
+def test_perfect_detections_pick_plateau_midpoint():
     ims = imgs_one_class(10, lambda i, g: [(0, 0.97, g)])
     thr, info = T.compute_thresholds(ims, ["pen"])
     c = info["classes"]["pen"]
-    # F1 = 1 for every threshold up to 0.95 -> tie -> highest (0.95) -> clamped to 0.90
-    assert thr == {"pen": 0.9} and c["status"] == "ok" and c["f1"] == 1 and c["precision"] == 1 and c["recall"] == 1
-    assert c["val_instances"] == 10 and info["basis"] == "validation_session"
+    # F1 = 1 for every threshold 0.05..0.95 -> plateau [0.05, 0.95] -> midpoint 0.50 (V5 took the top: 0.90)
+    assert thr == {"pen": 0.5} and c["status"] == "ok" and c["f1"] == 1 and c["precision"] == 1 and c["recall"] == 1
+    assert c["plateau"] == [0.05, 0.95] and c["capped"] is False
+    assert c["val_instances"] == 10 and info["basis"] == "validation_session" and "midpoint" in info["method"]
 
 
 def test_false_positives_below_true_positives_raise_threshold():
-    # every image: a true detection at 0.6 and a false one (elsewhere) at 0.3 -> best F1 for t in (0.30, 0.60] -> 0.60
+    # every image: a true detection at 0.6 and a false one (elsewhere) at 0.3 -> F1 = 1 for t in (0.30, 0.60]
+    # -> plateau [0.31, 0.60] -> midpoint 0.45 (0.455 -> the lower grid point)
     ims = imgs_one_class(10, lambda i, g: [(0, 0.6, g), (0, 0.3, box(0.85, 0.85))])
     thr, info = T.compute_thresholds(ims, ["pen"])
-    assert thr["pen"] == 0.6
+    assert thr["pen"] == 0.45
     c = info["classes"]["pen"]
-    assert c["precision"] == 1 and c["recall"] == 1
+    assert c["precision"] == 1 and c["recall"] == 1 and c["plateau"] == [0.31, 0.6] and not c["capped"]
 
 
 def test_overlapping_duplicates_count_as_false_positives():
@@ -50,8 +52,9 @@ def test_overlapping_duplicates_count_as_false_positives():
     scores, tp, n = T.match_class(ims, 0)
     assert n == 10 and sum(tp) == 10 and len(tp) == 20
     assert all(h for s, h in zip(scores, tp) if s == 0.8) and not any(h for s, h in zip(scores, tp) if s == 0.5)
-    thr, _ = T.compute_thresholds(ims, ["pen"])
-    assert thr["pen"] == 0.8
+    thr, info = T.compute_thresholds(ims, ["pen"])
+    # plateau (0.50, 0.80] = [0.51, 0.80] -> midpoint 0.65 -> capped at 0.60
+    assert thr["pen"] == 0.6 and info["classes"]["pen"]["plateau"] == [0.51, 0.8] and info["classes"]["pen"]["capped"] is True
 
 
 def test_low_iou_is_not_a_match_and_other_class_never_matches():
@@ -69,12 +72,13 @@ def test_recall_tradeoff_picks_f1_optimum():
             p.append((0, 0.5, box(0.9, 0.9, 0.05)))
         return p
     thr, info = T.compute_thresholds(imgs_one_class(10, preds), ["pen"])
-    # t<=0.2: P=10/11 R=1 F1=.952 ; 0.2<t<=0.5: P=6/7 R=.6 ; t>0.5: P=1 R=.6 F1=.75 -> best 0.20 (tie on 0.05..0.20 -> 0.20)
-    assert thr["pen"] == 0.2 and info["classes"]["pen"]["recall"] == 1
+    # t<=0.2: P=10/11 R=1 F1=.952 ; 0.2<t<=0.5: P=6/7 R=.6 ; t>0.5: P=1 R=.6 F1=.75 -> plateau [0.05, 0.20]
+    # -> midpoint 0.12 -> floor 0.15 (still on the plateau: recall 1)
+    assert thr["pen"] == 0.15 and info["classes"]["pen"]["recall"] == 1 and info["classes"]["pen"]["plateau"] == [0.05, 0.2]
 
 
 def test_clamp_low_end():
-    # recall only reached at very low scores -> optimum 0.08 -> clamped to 0.15 (metrics reported at 0.15)
+    # recall only reached at very low scores -> plateau [0.05, 0.08] -> 0.06 -> floor 0.15 (metrics reported at 0.15)
     ims = imgs_one_class(10, lambda i, g: [(0, 0.08, g)])
     thr, info = T.compute_thresholds(ims, ["pen"])
     assert thr["pen"] == 0.15 and info["classes"]["pen"]["recall"] == 0 and info["classes"]["pen"]["status"] == "ok"
@@ -83,13 +87,14 @@ def test_clamp_low_end():
 def test_no_detections_uses_default():
     thr, info = T.compute_thresholds(imgs_one_class(12, lambda i, g: []), ["pen"])
     assert thr["pen"] == T.DEFAULT and info["classes"]["pen"]["status"] == "no_detections"
+    assert info["classes"]["pen"]["plateau"] is None and info["classes"]["pen"]["capped"] is False
 
 
 def test_not_enough_data_uses_default_per_class():
     ims = imgs_one_class(10, lambda i, g: [(0, 0.97, g)])
     ims += [{"gt": [(1, box(0.5, 0.5))], "pred": [(1, 0.99, box(0.5, 0.5))]} for _ in range(7)]       # 7 < 8 instances
     thr, info = T.compute_thresholds(ims, ["pen", "mouse"], "held_out_frames", {"pen": "validation_session", "mouse": "held_out_frames"})
-    assert thr == {"pen": 0.9, "mouse": 0.35}
+    assert thr == {"pen": 0.5, "mouse": 0.35}
     m = info["classes"]["mouse"]
     assert m["status"] == "not_enough_data" and m["val_instances"] == 7 and m["basis"] == "held_out_frames"
     assert info["basis"] == "held_out_frames" and info["val_images"] == 17
@@ -192,5 +197,47 @@ def test_evaluate_model_glue_with_fake_ultralytics(tmp_path, monkeypatch):
     thr, info = T.evaluate_model("best.pt", ds, 480, ["pen"], batch=8)
     assert calls[0] == ("init", "best.pt") and [c[1] for c in calls[1:]] == [8, 8, 4] and calls[1][2:] == (0.05, 480)
     c = info["classes"]["pen"]
-    assert thr == {"pen": 0.8} and c["val_instances"] == 20 and c["recall"] == 0.95 and c["precision"] == 1
+    # 0.8 true + 0.3 false per image: plateau [0.31, 0.80] -> midpoint 0.55
+    assert thr == {"pen": 0.55} and c["val_instances"] == 20 and c["recall"] == 0.95 and c["precision"] == 1
     assert info["basis"] == "held_out_frames" and c["basis"] == "held_out_frames" and info["val_images"] == 20
+
+
+def test_plateau_high_scores_capped_like_v5_pen():
+    """The V5 VM result: F1 = 1 over a wide high plateau gave Pen 0.78. Here (true 0.97, a false positive at 0.69):
+    plateau [0.70, 0.95] -> midpoint 0.82 -> capped at THRESH_MAX 0.60 (metrics at 0.60: the FP at 0.69 is still shown)."""
+    ims = imgs_one_class(10, lambda i, g: [(0, 0.97, g), (0, 0.69, box(0.85, 0.85, 0.05))])
+    thr, info = T.compute_thresholds(ims, ["pen"])
+    c = info["classes"]["pen"]
+    assert c["plateau"] == [0.7, 0.95] and c["capped"] is True and thr["pen"] == T.THRESH_MAX == 0.6
+    assert c["recall"] == 1 and c["precision"] == 0.5 and c["status"] == "ok"   # the cap is deliberate: recall first
+
+
+def test_plateau_tolerance_and_disjoint_runs():
+    rows = lambda fs: [(round(0.05 + 0.01 * i, 2), 0, 0, f) for i, f in enumerate(fs)]
+    # near-best = within 0.01 of the max: 0.895 counts, 0.88 does not
+    assert T.plateau(rows([0.5, 0.895, 0.9, 0.9, 0.88, 0.5])) == (1, 3, 0.9)
+    # two separate near-best runs, both holding a best point: the wider wins (not the midpoint of the whole span,
+    # which would fall into the dip at index 3)
+    assert T.plateau(rows([0.9, 0.9, 0.5, 0.5, 0.9, 0.9, 0.9, 0.2]))[:2] == (4, 6)
+    # equal widths -> the lower run
+    assert T.plateau(rows([0.9, 0.9, 0.2, 0.9, 0.9]))[:2] == (0, 1)
+    # a near-best run WITHOUT a best point never wins, however wide
+    assert T.plateau(rows([0.895, 0.895, 0.895, 0.895, 0.2, 0.9, 0.2]))[:2] == (5, 5)
+    # single best point at the top of the grid: plateau of width 1, midpoint = that point
+    assert T.plateau(rows([0.1] * 90 + [0.8])) == (90, 90, 0.8)
+
+
+def test_narrow_plateau_midpoint_low_threshold():
+    # true detections 0.40..0.49 (one per image), false positives at 0.30: F1 = 1 only for t in (0.30, 0.40]
+    ims = imgs_one_class(10, lambda i, g: [(0, 0.40 + 0.01 * i, g), (0, 0.30, box(0.85, 0.85, 0.05))])
+    thr, info = T.compute_thresholds(ims, ["pen"])
+    c = info["classes"]["pen"]
+    assert c["plateau"] == [0.31, 0.4] and thr["pen"] == 0.35 and c["f1"] == 1 and not c["capped"]
+
+
+def test_min_instances_boundary():
+    thr7, i7 = T.compute_thresholds(imgs_one_class(7, lambda i, g: [(0, 0.9, g)]), ["pen"])
+    thr8, i8 = T.compute_thresholds(imgs_one_class(8, lambda i, g: [(0, 0.9, g)]), ["pen"])
+    assert thr7["pen"] == T.DEFAULT and i7["classes"]["pen"]["status"] == "not_enough_data" and i7["classes"]["pen"]["plateau"] is None
+    # F1 = 1 for t <= 0.90 -> plateau [0.05, 0.90] -> midpoint 0.47
+    assert thr8["pen"] == 0.47 and i8["classes"]["pen"]["status"] == "ok"

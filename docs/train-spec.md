@@ -75,11 +75,16 @@ Uses only `accepted` labels. Copy-paste: cut the polygon from a frame, paste on 
 **Per-object confidence thresholds (V5).** After training (best.pt chosen), `app/thresholds.py` runs the model on the
 dataset's validation images (`images/val`, conf 0.05, training imgsz), matches predictions to the ground-truth boxes of
 the labels per class (greedy by score, IoU >= 0.5 on boxes; another class's prediction never matches), and sweeps
-thresholds 0.05..0.95 (step 0.01): precision, recall, F1. Per class: the threshold with the best F1 (ties -> the higher
-one), clamped to [0.15, 0.90]; < 8 validation instances -> default 0.35 (`status: "not_enough_data"`); never detected
+thresholds 0.05..0.95 (step 0.01): precision, recall, F1. Per class (V6): the *near-best plateau* is the contiguous
+run of thresholds with F1 >= best F1 - 0.01 that contains a best point (several runs: the widest, then the lower); the
+class gets the **midpoint** of that plateau (lower grid point on a half step), **capped at 0.60** (`THRESH_MAX`) and
+floored at 0.15. (V5 took the top of the plateau, clamped to 0.90: on a real VM run Pen got 0.78 and Mouse 0.79 - too
+strict for a new camera.) A contiguous run rather than every near-best threshold, so the midpoint never falls into a dip
+between two separate good regions. < 8 validation instances -> default 0.35 (`status: "not_enough_data"`); never detected
 (best F1 = 0) -> 0.35 (`"no_detections"`). meta.json (and the exported manifest) get `thresholds {class: t}` and
 `threshold_info {basis, method, default, min_instances, pred_conf, val_images, classes:{class:{threshold, precision,
-recall, f1, val_instances, status, basis}}}`. `basis`: `"validation_session"` or `"held_out_frames"` (validation came
+recall, f1, val_instances, status, basis, plateau: [lo, hi] | null, capped}}}` (precision/recall/F1 at the chosen
+threshold; `capped`: the midpoint was above 0.60). `basis`: `"validation_session"` or `"held_out_frames"` (validation came
 from time blocks of the training recording: dataset `build.json` `val_basis` per class; older builds are inferred from
 `val_policy`/warnings) - the Results page then says the value is an estimate. The ultralytics call is isolated: any
 error is recorded as `threshold_info.error`, the job still finishes and the model ships without thresholds.

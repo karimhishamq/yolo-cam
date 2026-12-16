@@ -6,9 +6,12 @@ The pure part (matching + threshold sweep) needs only numpy and is unit-tested w
           to per-axis scaling, so normalised 0..1 coordinates work as well as pixels)
 Per class: predictions of that class (all images) are matched greedily by score to unmatched ground-truth boxes of the
 same class with IoU >= 0.5 (a prediction of another class never matches -> counts as a false positive for its own class).
-For every threshold 0.05..0.95 (step 0.01): precision, recall, F1. The threshold with the highest F1 wins (ties -> the
-higher threshold), clamped to [0.15, 0.90]. Classes with < 8 validation instances get the default 0.35
-("not_enough_data"); classes the model never finds on validation (best F1 = 0) also get 0.35 ("no_detections").
+For every threshold 0.05..0.95 (step 0.01): precision, recall, F1. Selection (V6): the "near-best plateau" is the
+contiguous run of grid thresholds with F1 >= max F1 - 0.01 that contains a best point (several such runs: the widest,
+then the lower one); the class gets the MIDPOINT of that plateau (lower grid point on a half step), capped at 0.60 and
+floored at 0.15. Before V6 the top of the plateau won, which gave 0.78-0.90 on clean validation sets - too strict for a new
+camera. Classes with < 8 validation instances get the default 0.35 ("not_enough_data"); classes the model never finds on
+validation (best F1 = 0) also get 0.35 ("no_detections").
 
 evaluate_model() is the only function that touches ultralytics (lazy import); the worker isolates it in try/except.
 """
@@ -16,7 +19,9 @@ import math
 from pathlib import Path
 
 DEFAULT = 0.35
-LO, HI = 0.15, 0.90
+LO = 0.15                       # floor
+THRESH_MAX = 0.60               # cap (V6; was 0.90): a threshold that high misses the object on a new camera
+PLATEAU_TOL = 0.01              # thresholds whose F1 is within this of the best F1 form the near-best plateau
 MIN_INSTANCES = 8
 IOU = 0.5
 PRED_CONF = 0.05
@@ -72,24 +77,42 @@ def sweep(scores, tp, n_gt, grid=GRID):
     return [(t, *prf_at(scores, tp, n_gt, t)) for t in grid]
 
 
+def plateau(sw, tol=PLATEAU_TOL):
+    """sw = sweep() rows (t, p, r, f) on the ascending grid -> (lo index, hi index, best F1) of the near-best plateau:
+    the contiguous run of rows with F1 >= best - tol that contains a best-F1 row. Several such runs (disjoint near-best
+    regions): the widest, ties -> the lower one. A contiguous run (not "every near-best threshold") so the midpoint can
+    never land in a dip between two separate good regions."""
+    best = max(f for _t, _p, _r, f in sw)
+    runs, start = [], None
+    for i, (_t, _p, _r, f) in enumerate(sw + [(None, 0, 0, -1.0)]):
+        near = f >= best - tol - 1e-12
+        if near and start is None:
+            start = i
+        elif not near and start is not None:
+            runs.append((start, i - 1))
+            start = None
+    runs = [(a, b) for a, b in runs if any(sw[k][3] >= best - 1e-12 for k in range(a, b + 1))]
+    a, b = max(runs, key=lambda r: (r[1] - r[0], -r[0]))
+    return a, b, best
+
+
 def class_threshold(scores, tp, n_gt, basis=None) -> dict:
     """Threshold record for one class (see module doc)."""
-    def rec(t, status):
+    def rec(t, status, span=None, capped=False):
         p, r, f = prf_at(scores, tp, n_gt, t)
         out = {"threshold": round(t, 2), "precision": round(p, 4), "recall": round(r, 4), "f1": round(f, 4),
-               "val_instances": n_gt, "status": status}
+               "val_instances": n_gt, "status": status, "plateau": span, "capped": capped}
         if basis:
             out["basis"] = basis
         return out
     if n_gt < MIN_INSTANCES:
         return rec(DEFAULT, "not_enough_data")
-    best_t, best_f = None, -1.0
-    for t, _p, _r, f in sweep(scores, tp, n_gt):
-        if f >= best_f - 1e-12:                 # ascending grid: '>=' keeps the HIGHER threshold on ties
-            best_t, best_f = t, max(f, best_f)
+    sw = sweep(scores, tp, n_gt)
+    a, b, best_f = plateau(sw)
     if best_f <= 0:
         return rec(DEFAULT, "no_detections")
-    return rec(min(max(best_t, LO), HI), "ok")
+    mid = GRID[(a + b) // 2]
+    return rec(min(max(mid, LO), THRESH_MAX), "ok", [GRID[a], GRID[b]], mid > THRESH_MAX)
 
 
 def compute_thresholds(images, names, basis=BASIS_VAL, class_basis=None, iou=IOU):
@@ -101,7 +124,8 @@ def compute_thresholds(images, names, basis=BASIS_VAL, class_basis=None, iou=IOU
         r = class_threshold(scores, tp, n_gt, (class_basis or {}).get(n))
         classes[n] = r
         thr[n] = r["threshold"]
-    info = {"basis": basis, "method": f"max F1 on validation images (IoU >= {iou} on boxes), clamped to [{LO}, {HI}]",
+    info = {"basis": basis, "method": f"midpoint of the near-best F1 plateau (F1 >= max - {PLATEAU_TOL}) on validation images "
+                                        f"(IoU >= {iou} on boxes), capped at {THRESH_MAX}, floor {LO}",
             "default": DEFAULT, "min_instances": MIN_INSTANCES, "pred_conf": PRED_CONF, "val_images": len(images),
             "classes": classes}
     return thr, info
