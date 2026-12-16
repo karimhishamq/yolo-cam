@@ -213,6 +213,33 @@
     return { rows: rows, error: '', note: held ? HELD_OUT_NOTE : '' };
   }
 
+  // Results card "Test (held-out frames)" (V6): the final model run once on real frames never used for training, epoch
+  // selection or thresholds (meta.test_info). Rows: "found 47/50 · 1 false", precision, recall, basis note. warn: classes
+  // whose test recall is more than 0.15 below their validation recall (threshold_info, else the overall val recall).
+  var TEST_BASIS = { separate_session: 'separate recording', time_block: 'separate time block' };
+  var TEST_NONE = { too_few: 'too few frames for a test set', off: 'no test set' };
+  function testView(m) {
+    var info = m && m.test_info;
+    if (!info || typeof info !== 'object') return { rows: [], warn: [], none: 'No test set (trained before V6).' };
+    if (info.error) return { rows: [], warn: [], none: 'Could not be computed (' + info.error + ').' };
+    var cls = info.classes || {}, names = (m.classes && m.classes.length ? m.classes : Object.keys(cls)).filter(function (n) { return cls[n]; });
+    var tci = (m.threshold_info && m.threshold_info.classes) || {}, met = m.metrics || {};
+    var overall = met.recall_mask != null ? met.recall_mask : met.recall_box;
+    var rows = names.map(function (n) {
+      var c = cls[n], ok = c.status === 'ok';
+      var valR = tci[n] && tci[n].recall != null ? tci[n].recall : overall;
+      return { cls: n, ok: ok, text: ok ? 'found ' + c.found + '/' + c.instances + (c.false ? ' · ' + c.false + ' false' : '') : (TEST_NONE[c.status] || TEST_NONE.off),
+        precision: ok ? c.precision : null, recall: ok ? c.recall : null, threshold: ok ? c.threshold : null, basis: ok ? (TEST_BASIS[c.basis] || c.basis || '') : '',
+        valRecall: valR != null && isFinite(valR) ? +valR : null,
+        worse: ok && c.recall != null && valR != null && isFinite(valR) && +valR - c.recall > 0.15 };
+    });
+    if (!info.images || !rows.some(function (r) { return r.ok; })) {
+      var st = names.map(function (n) { return cls[n].status; }), all = function (k) { return st.length && st.every(function (x) { return x === k; }); };
+      return { rows: [], warn: [], none: 'No test set (' + (all('off') ? 'turned off for this dataset' : all('too_few') ? 'too few frames' : 'turned off or too few frames') + ').' };
+    }
+    return { rows: rows, warn: rows.filter(function (r) { return r.worse; }).map(function (r) { return r.cls; }), none: '' };
+  }
+
   // ---- Backgrounds tab (photo library) ----
   // "Fetch photos" count: whole number 1..3000; empty / junk -> 1000
   function fetchCount(v) {
@@ -246,7 +273,7 @@
     return t;
   }
 
-  return { fetchCount: fetchCount, toggleState: toggleState, photoInfo: photoInfo, pageText: pageText, fetchResultText: fetchResultText, thresholdView: thresholdView, esc: esc, isActive: isActive, fmtDur: fmtDur, fmtEta: fmtEta, fmtBytes: fmtBytes, fmtPct: fmtPct, fmtDate: fmtDate, fmtCheckTime: fmtCheckTime, clampPct: clampPct, jobBadgeText: jobBadgeText,
+  return { fetchCount: fetchCount, toggleState: toggleState, photoInfo: photoInfo, pageText: pageText, fetchResultText: fetchResultText, thresholdView: thresholdView, testView: testView, esc: esc, isActive: isActive, fmtDur: fmtDur, fmtEta: fmtEta, fmtBytes: fmtBytes, fmtPct: fmtPct, fmtDate: fmtDate, fmtCheckTime: fmtCheckTime, clampPct: clampPct, jobBadgeText: jobBadgeText,
     pickActiveJob: pickActiveJob, pickTrainJob: pickTrainJob, parseJobEvent: parseJobEvent, parseSSE: parseSSE, speedVsEstimate: speedVsEstimate, chartSeries: chartSeries,
     trainSession: trainSession, valSession: valSession, objectStatus: objectStatus, sessionSummary: sessionSummary, objectLabel: objectLabel,
     labelledFrames: labelledFrames, isReady: isReady, approxTrainImages: approxTrainImages, approxValImages: approxValImages,

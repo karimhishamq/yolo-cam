@@ -2,7 +2,13 @@
 Validation = original frames of role=val sessions (fallback: time blocks of the train session, with a warning).
 Augmentation applies to TRAIN only; backgrounds / cutouts come only from train-partition frames, never from val.
 Approved photos of the background library (app.library, V6) are used for TRAIN images only (paste backgrounds and
-background-only images); validation stays the customers' own validation frames."""
+background-only images); validation stays the customers' own validation frames.
+Held-out TEST split (V6, build option test_split, default on): per class real frames that are never used for training,
+epoch selection or thresholds - a whole extra recording session (`separate_session`, objects with >= 3 sessions) or a
+contiguous time block of the training session with GAP frames dropped on both sides (`time_block`); `too_few` when that
+would not give MIN_TEST instances. Written to images/test + labels/test, deliberately NOT referenced from data.yaml
+(Ultralytics never sees it); build.json lists test_images + test_basis per class. test_split=False builds exactly the
+pre-test-split dataset."""
 import hashlib
 import json
 import shutil
@@ -26,6 +32,11 @@ DEFAULT_AUG = {"copy_paste_per_image": 3, "bg_only_fraction": 0.1, "flip": True,
                # backgrounds and of the background-only images. No approved photo (or library_bg=False) = the V5 dataset.
                "library_bg": True, "library_bg_share": 0.5}
 GAP = 3
+TEST_FRAC = 0.12        # time-block test: share of the training-session frames held out
+TEST_POS = 0.15         # ... starting at this position of the clip (val time blocks sit at 40 % and at the end)
+TEST_MAX_FRAC = 0.2     # never hold out more than this share (else: too_few)
+MIN_TEST = 5            # instances needed for a class's test set
+TEST_SEPARATE, TEST_BLOCK, TEST_TOO_FEW, TEST_OFF = "separate_session", "time_block", "too_few", "off"
 
 
 def norm_aug(a):
@@ -101,6 +112,37 @@ def split_time_blocks(fids, gap=GAP, frac=0.2):
     return train, [f for i, f in enumerate(fids) if i in val]
 
 
+def norm_test_split(v) -> bool:
+    """Build option test_split: missing / junk -> True (the default); booleans and 0/1, "true"/"false" as given."""
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)) and v in (0, 1):
+        return bool(v)
+    if isinstance(v, str) and v.strip().lower() in ("false", "0", "no", "off"):
+        return False
+    return True
+
+
+def split_test_block(items, gap=GAP, frac=TEST_FRAC, pos=TEST_POS, min_n=MIN_TEST, max_frac=TEST_MAX_FRAC):
+    """Contiguous test block from the (time-ordered) training frames, `gap` neighbours dropped on both sides so
+    near-duplicate frames never end up in train. Returns (train, test); test == [] when the clip is too short."""
+    m = len(items)
+    hold = max(min_n, round(frac * m))
+    if m == 0 or hold > max_frac * m:
+        return list(items), []
+    a = min(int(m * pos), m - hold)
+    b = a + hold
+    return list(items[:max(0, a - gap)]) + list(items[b + gap:]), list(items[a:b])
+
+
+def pick_test_session(cands, seed, oid):
+    """Deterministic choice among candidate sessions [(sdir, role, frames)]: validation-role recordings first (recorded
+    elsewhere, like validation), then by a seed + id hash."""
+    def key(c):
+        return (c[1] != "val", hashlib.sha256(f"{seed}:{oid}:{c[0].name}".encode()).hexdigest())
+    return min(cands, key=key) if cands else None
+
+
 def _poly_norm(poly, W, H):
     return [(min(max(x / W, 0), 1), min(max(y / H, 0), 1)) for x, y in poly]
 
@@ -138,6 +180,7 @@ def run_build(cfg, params, progress=lambda done, total, phase=None: None):
     imgsz = int(params.get("imgsz") or 480)
     work = max(640, imgsz)
     policy = params.get("val_policy", "val_sessions")
+    test_split = norm_test_split(params.get("test_split"))
     warnings = []
     objs = []
     for oid in dict.fromkeys(params["object_ids"]):
@@ -151,12 +194,13 @@ def run_build(cfg, params, progress=lambda done, total, phase=None: None):
     # ---- 1) collect eligible labels and the train/val partition per object ----
     parts = []      # per class: {"train":[(sdir,fid,poly)], "val":[...], "train_session":..}
     for ci, o in enumerate(objs):
-        sess = {}
+        sess, roles = {}, []
         sd = cfg.objects / o["id"] / "sessions"
         for s in sorted(sd.iterdir()) if sd.exists() else []:
             j = read_json(s / "session.json")
             if j:
                 sess[j["role"]] = s
+                roles.append((s, j["role"]))
         def eligible(s):
             out = []
             for l in sorted((s / "labels").glob("*.json")) if (s / "labels").is_dir() else []:
@@ -183,22 +227,34 @@ def run_build(cfg, params, progress=lambda done, total, phase=None: None):
             tset, vset = set(ttrain), set(tval)
             train = [x for x in tr if x[1] in tset]
             val = [x for x in tr if x[1] in vset]
+        test, tbasis = [], TEST_OFF
+        if test_split:
+            # a whole recording that is neither the training session nor the validation session in use
+            used = {sess["train"], sess["val"] if basis == "validation_session" else None}
+            cands = [(s, r, eligible(s)) for s, r in roles if s not in used] if len(roles) >= 3 else []
+            pick = pick_test_session([c for c in cands if len(c[2]) >= MIN_TEST], seed, o["id"])
+            if pick:
+                test, tbasis = pick[2], TEST_SEPARATE
+            else:
+                train, test = split_test_block(train)
+                tbasis = TEST_BLOCK if test else TEST_TOO_FEW
         if len(train) < 1 or len(val) < 1:
             raise ValueError(f"object '{o['name']}': not enough labelled frames for a train/val split")
-        parts.append({"train": train, "val": val, "cls": ci, "basis": basis})
+        parts.append({"train": train, "val": val, "test": test, "cls": ci, "basis": basis, "test_basis": tbasis})
     n_orig = sum(len(p["train"]) for p in parts)
     n_val = sum(len(p["val"]) for p in parts)
+    n_test = sum(len(p["test"]) for p in parts)
     n_aug_target = n_orig * aug["copy_paste_per_image"]
     n_bg = round(aug["bg_only_fraction"] * (n_orig + n_aug_target))
-    total = n_val + n_orig + n_aug_target + n_bg + 1
+    total = n_val + n_test + n_orig + n_aug_target + n_bg + 1
     did = params["dataset_id"]
     tmp = cfg.datasets / f".tmp-{did}"
     shutil.rmtree(tmp, ignore_errors=True)
-    for sp in ("train", "val"):
+    for sp in ("train", "val") + (("test",) if n_test else ()):
         (tmp / "images" / sp).mkdir(parents=True)
         (tmp / "labels" / sp).mkdir(parents=True)
     done = 0
-    per_class = {n: {"train_original": 0, "train_augmented": 0, "val": 0} for n in names}
+    per_class = {n: {"train_original": 0, "train_augmented": 0, "val": 0, **({"test": 0} if test_split else {})} for n in names}
 
     def save(split, name, img, labels, W, H, q=92):
         cv2.imwrite(str(tmp / "images" / split / f"{name}.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, q])
@@ -216,6 +272,14 @@ def run_build(cfg, params, progress=lambda done, total, phase=None: None):
                 per_class[names[ci]]["val" if split == "val" else "train_original"] += 1
                 done += 1
                 progress(done, total, "writing original frames")
+        # held-out test frames: real frames only, written as they are (no copy-paste, augmentation or library photo)
+        for s, fid, poly, lab in p["test"]:
+            img, sc = load_scaled(s / "selected" / f"{fid}.jpg", work)
+            H, W = img.shape[:2]
+            save("test", f"c{ci}_x_{fid}", img, [(ci, [[x * sc, y * sc] for x, y in poly])], W, H)
+            per_class[names[ci]]["test"] += 1
+            done += 1
+            progress(done, total, "writing test frames")
     # ---- 3) background pool + cutout list (train partition only) ----
     rngp = np.random.default_rng([seed, 1])
     cut_src = []     # (class, sdir, fid, poly_scaled, scale) - small structure; images loaded on demand
@@ -329,8 +393,10 @@ def run_build(cfg, params, progress=lambda done, total, phase=None: None):
             warnings.append(f"class '{n}' has only {c['train_original'] + c['train_augmented']} training instances")
     build = {"id": did, "name": params.get("name"), "created": now_iso(), "classes": names, "object_ids": [o["id"] for o in objs],
              "customers": sorted({o["customer"] for o in objs if o.get("customer")}),
-             "settings": {"augmentation": aug, "val_policy": policy, "seed": seed, "imgsz": imgsz, "work_long_side": work},
+             "settings": {"augmentation": aug, "val_policy": policy, "test_split": test_split, "seed": seed, "imgsz": imgsz,
+                          "work_long_side": work},
              "counts": {**{k: counts[k] for k in ("train_images", "val_images", "train_background", "val_background")},
+                        "test_images": counts.get("test_images", 0),
                         "per_class": per_class, "augmented_images": made, "augmented_skipped": skipped,
                         "original_train_images": n_orig, "frame_backgrounds": n_frame_bgs,
                         "library": {"photos_used": len(lib_used), "composites": n_lib_comp, "background_only": n_lib_bg,
@@ -338,6 +404,9 @@ def run_build(cfg, params, progress=lambda done, total, phase=None: None):
                                     "skipped_similar": pool["skipped_similar"]}},
              "library_photos_used": len(lib_used),
              "train_images": counts["train_images"], "val_images": counts["val_images"],
+             "test_images": counts.get("test_images", 0),
+             # per class: separate_session | time_block | too_few | off (never used for training, epochs or thresholds)
+             "test_basis": {names[p["cls"]]: p["test_basis"] for p in parts},
              "val_basis": {names[p["cls"]]: p["basis"] for p in parts},     # per class: separate validation session or held-out frames
              "warnings": warnings + rep["warnings"], "validator": {"ok": rep["ok"], "errors": rep["errors"]},
              "seed": seed, "seconds": round(time.time() - t0, 1)}

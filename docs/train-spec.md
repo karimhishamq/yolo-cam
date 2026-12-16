@@ -226,3 +226,37 @@ Code: `trainer/app/{library,libfetch,library_api}.py`, `dsbuild.py`, `worker.py`
   `library_photos_used` and `counts.library {photos_used, composites, background_only, available, approved,
   skipped_similar}`.
 
+### V6: held-out test set
+Validation picks the best epoch and (since V5) the per-object thresholds, so validation scores are optimistic. A
+**test split** is checked once, after everything is fixed.
+- **Build option** `test_split` (bool, default true; `POST /datasets/build {..., test_split}`; null/junk -> true; Train >
+  Advanced "Held-out test set", saved settings without it get the default). Per class (`app/dsbuild.py`):
+  - `separate_session`: the object has >= 3 recording sessions -> one whole session that is neither the training session
+    nor the validation session in use (validation-role recordings first, then a `sha256(seed:object:session)` order),
+    if it has >= 5 usable labels. Training and validation are then unchanged.
+  - `time_block` (fallback): a contiguous block of max(5, 12 %) of the training frames starting at 15 % of the clip,
+    with 3 frames dropped on both sides (near-duplicates never in train). Only if the block is <= 20 % of the clip.
+  - `too_few`: neither possible (e.g. < 25 training frames) -> no test for that class. `off`: test_split false.
+  - Test images are the REAL frames only (scaled + written like validation frames): no copy-paste, augmentation,
+    library photo or synthetic background, never a paste source or background. Written to `images/test` +
+    `labels/test` (`c<k>_x_<fid>`), **not** in `data.yaml`: Ultralytics only uses `test:` for `val(split="test")`, but
+    leaving it out means no Ultralytics version can ever touch it. `build.json`: `settings.test_split`, `test_images`,
+    `counts.test_images`, `counts.per_class[c].test`, `test_basis {class: separate_session|time_block|too_few|off}`;
+    `GET /datasets` and the build job result also carry `test_images`. The validator checks `images/test` like the other
+    splits when it exists (counts gain `test_images`, `test_background`, `per_class[c].test`).
+  - `test_split:false` builds the pre-V6 dataset byte for byte (tested: digest equal to a build whose classes are all
+    `too_few`; also compared against the V6-tip code with a two-object fixture).
+- **Final evaluation** (`app/thresholds.evaluate_test`, worker after the thresholds): the final best.pt on the test images
+  (same prediction glue as the thresholds, conf 0.05), each class at its own threshold (0.35 without one), same greedy
+  matching (IoU >= 0.5 on boxes). meta.json `test_info {images, iou, default_threshold, seconds, classes: {class:
+  {basis, status: ok, threshold, instances, found, missed, false, precision, recall} | {basis, status: too_few|off}}}`.
+  A false detection is a prediction of the class matching none of its objects on any test image. Any error ->
+  `test_info {error}`; the training still succeeds.
+- **Not exported**: `test_info` stays in meta.json (Results page only). The package manifest is unchanged, so V1-V5
+  detectors install V6 packages as before (the manifest is built from a fixed key list; `dataset_counts` may carry the
+  extra test counts, an informational dict every detector only type-checks).
+- **Results page**: "Test (held-out frames)" table per object ("found 47/50 · 1 false", precision, recall, validation
+  recall, "separate recording" / "separate time block"); a red line when test recall is > 0.15 below the validation
+  recall ("Much worse than validation - the model may have learned the recordings, not the object."); older models:
+  "No test set (trained before V6)".
+

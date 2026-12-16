@@ -13,7 +13,11 @@ floored at 0.15. Before V6 the top of the plateau won, which gave 0.78-0.90 on c
 camera. Classes with < 8 validation instances get the default 0.35 ("not_enough_data"); classes the model never finds on
 validation (best F1 = 0) also get 0.35 ("no_detections").
 
-evaluate_model() is the only function that touches ultralytics (lazy import); the worker isolates it in try/except.
+Held-out test (V6): evaluate_test() runs the final model ONCE on the dataset's test images (images/test, see
+app.dsbuild) at each class's own threshold and counts found / missed / false per class (held_out_metrics(), same matching).
+
+predict_files() is the only function that touches ultralytics (lazy import); the worker isolates both evaluations in
+try/except.
 """
 import math
 from pathlib import Path
@@ -154,16 +158,29 @@ def label_boxes(txt: str):
     return out
 
 
-def val_ground_truth(ds: Path) -> dict:
-    """{image stem: [(cls, xyxy normalised)]} for every validation image of a built dataset."""
+def split_ground_truth(ds: Path, split: str) -> dict:
+    """{image stem: [(cls, xyxy normalised)]} for every image of one split (val / test) of a built dataset."""
     ds = Path(ds)
     gt = {}
-    for img in sorted((ds / "images" / "val").glob("*")):
+    for img in sorted((ds / "images" / split).glob("*")):
         if img.suffix.lower() not in (".jpg", ".jpeg", ".png", ".bmp"):
             continue
-        lab = ds / "labels" / "val" / (img.stem + ".txt")
+        lab = ds / "labels" / split / (img.stem + ".txt")
         gt[img.stem] = label_boxes(lab.read_text(encoding="utf-8")) if lab.exists() else []
     return gt
+
+
+def val_ground_truth(ds: Path) -> dict:
+    return split_ground_truth(ds, "val")
+
+
+def _build_json(ds: Path) -> dict:
+    import json
+    try:
+        b = json.loads((Path(ds) / "build.json").read_text(encoding="utf-8"))
+        return b if isinstance(b, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def basis_of(build: dict, names) -> tuple[str, dict]:
@@ -181,21 +198,11 @@ def basis_of(build: dict, names) -> tuple[str, dict]:
     return overall, per
 
 
-def evaluate_model(weights, ds, imgsz, names, conf=PRED_CONF, batch=16):
-    """Run the trained model (ultralytics) on the validation images and compute thresholds. Raises on any failure."""
-    import json
+def predict_files(weights, ds, split, gt, imgsz, conf=PRED_CONF, batch=16):
+    """Run the model (ultralytics) on the images of `split` that have ground truth -> [{"gt", "pred"}] in file order."""
     from ultralytics import YOLO
-    ds = Path(ds)
-    gt = val_ground_truth(ds)
-    if not gt:
-        raise ValueError("dataset has no validation images")
-    try:
-        build = json.loads((ds / "build.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        build = {}
-    basis, per = basis_of(build, names)
     model = YOLO(str(weights))
-    files = [p for p in sorted((ds / "images" / "val").glob("*")) if p.stem in gt]
+    files = [p for p in sorted((Path(ds) / "images" / split).glob("*")) if p.stem in gt]
     images = []
     for i in range(0, len(files), batch):
         chunk = files[i:i + batch]
@@ -206,4 +213,56 @@ def evaluate_model(weights, ds, imgsz, names, conf=PRED_CONF, batch=16):
             sc = b.conf.cpu().numpy().tolist() if xy else []
             cl = b.cls.cpu().numpy().astype(int).tolist() if xy else []
             images.append({"gt": gt[p.stem], "pred": list(zip(cl, sc, xy))})
-    return compute_thresholds(images, names, basis, per)
+    return images
+
+
+def evaluate_model(weights, ds, imgsz, names, conf=PRED_CONF, batch=16):
+    """Run the trained model (ultralytics) on the validation images and compute thresholds. Raises on any failure."""
+    ds = Path(ds)
+    gt = val_ground_truth(ds)
+    if not gt:
+        raise ValueError("dataset has no validation images")
+    basis, per = basis_of(_build_json(ds), names)
+    return compute_thresholds(predict_files(weights, ds, "val", gt, imgsz, conf, batch), names, basis, per)
+
+
+# ---------------- held-out test (V6) ----------------
+TEST_BASES = ("separate_session", "time_block")
+
+
+def held_out_metrics(images, names, thresholds=None, class_basis=None, iou=IOU) -> dict:
+    """Per class on the test images, keeping predictions with score >= the class's threshold (DEFAULT if it has none):
+    found (TP), missed (FN), false (FP; a prediction of this class matching none of its objects, on any test image),
+    precision, recall. Classes without a test set (class_basis not separate_session/time_block) -> status only."""
+    images, thresholds, class_basis = list(images), thresholds or {}, class_basis or {}
+    out = {}
+    for ci, n in enumerate(names):
+        b = class_basis.get(n)
+        if b not in TEST_BASES:
+            out[n] = {"basis": b or "off", "status": b if b in ("too_few", "off") else "off"}
+            continue
+        t = float(thresholds.get(n, DEFAULT))
+        scores, tp, n_gt = match_class(images, ci, iou)
+        found = sum(1 for sc, h in zip(scores, tp) if sc >= t and h)
+        n_pred = sum(1 for sc in scores if sc >= t)
+        out[n] = {"basis": b, "status": "ok", "threshold": round(t, 2), "instances": n_gt, "found": found,
+                  "missed": n_gt - found, "false": n_pred - found,
+                  "precision": round(found / n_pred, 4) if n_pred else None,
+                  "recall": round(found / n_gt, 4) if n_gt else None}
+    return out
+
+
+def evaluate_test(weights, ds, imgsz, names, thresholds=None, conf=PRED_CONF, batch=16) -> dict:
+    """test_info for the model json: the final model run once on the held-out test images. Raises on any failure.
+    A dataset without test images (built before V6, test_split off, or every class too_few) -> images 0, no prediction."""
+    import time
+    t0 = time.time()
+    ds = Path(ds)
+    per = _build_json(ds).get("test_basis")
+    per = {n: (per or {}).get(n) or "off" for n in names} if isinstance(per, dict) else {n: "off" for n in names}
+    gt = split_ground_truth(ds, "test")
+    images = predict_files(weights, ds, "test", gt, imgsz, conf, batch) if gt else []
+    if not images:
+        per = {n: (b if b not in TEST_BASES else "too_few") for n, b in per.items()}
+    return {"images": len(images), "iou": IOU, "default_threshold": DEFAULT,
+            "classes": held_out_metrics(images, names, thresholds, per), "seconds": round(time.time() - t0, 1)}

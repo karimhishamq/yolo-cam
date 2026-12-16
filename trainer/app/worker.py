@@ -83,6 +83,19 @@ def per_object_thresholds(best, ds, imgsz, names):
         return {}, {"error": f"{type(e).__name__}: {e}"[:300]}
 
 
+def held_out_test(best, ds, imgsz, names, thr):
+    """Final model on the held-out TEST frames (V6, app.thresholds.evaluate_test), each class at its own threshold.
+    Runs once, after the best epoch and the thresholds are fixed. Never fails the training job: any error is recorded
+    as test_info.error."""
+    emit(ev="state", state="exporting", phase="testing on held-out frames")
+    try:
+        from . import thresholds
+        return thresholds.evaluate_test(best, ds, imgsz, names, thr)
+    except Exception as e:  # noqa: BLE001
+        print("held-out test failed:", repr(e), flush=True)
+        return {"error": f"{type(e).__name__}: {e}"[:300]}
+
+
 def run_train(jdir: Path, resume: bool):
     cfg = Config.from_env()
     params = read_json(jdir / "params.json")
@@ -164,6 +177,7 @@ def run_train(jdir: Path, resume: bool):
     shutil.copy(best, tmp / "best.pt")
     be, bm = best_from_csv(runs / "train/results.csv")
     thr, tinfo = per_object_thresholds(best, ds, imgsz, rep["names"])
+    test_info = held_out_test(best, ds, imgsz, rep["names"], thr)
     meta = {"id": mid, "name": params["name"], "classes": rep["names"], "imgsz": imgsz, "created": now_iso(),
             "dataset_id": params["dataset_id"], "metrics": bm, "best_epoch": be, "base": params["base"],
             "train": {k: params.get(k) for k in ("epochs", "batch", "freeze", "patience", "time_hours", "workers")},
@@ -171,6 +185,7 @@ def run_train(jdir: Path, resume: bool):
     if thr:
         meta["thresholds"] = thr
     meta["threshold_info"] = tinfo
+    meta["test_info"] = test_info          # trainer-only (Results page); export.manifest() does not copy it
     write_json_atomic(tmp / "meta.json", meta)
     os.rename(tmp, cfg.models / mid)
     emit(ev="model", model_id=mid)
@@ -294,7 +309,8 @@ def run_dataset(jdir: Path):
         emit(ev="error", message=str(e))
         sys.exit(2)
     emit(ev="done", result={"dataset_id": b["id"], "counts": b["counts"], "train_images": b["train_images"],
-                            "val_images": b["val_images"], "warnings": b["warnings"], "seconds": b["seconds"],
+                            "val_images": b["val_images"], "test_images": b.get("test_images", 0),
+                            "test_basis": b.get("test_basis", {}), "warnings": b["warnings"], "seconds": b["seconds"],
                             "library_photos_used": b.get("library_photos_used", 0)})
 
 

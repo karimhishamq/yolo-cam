@@ -136,3 +136,27 @@ test('library photo helpers', () => {
   assert.match(L.fetchResultText({ added: 1, person_check: 'unavailable: no torch' }), /^Added 1 photo for review\. People check unavailable/);
   assert.equal(L.jobBadgeText({ type: 'library', state: 'training', progress: { pct_total: 40 } }), 'Fetching photos 40%');
 });
+
+test('testView: Results card "Test (held-out frames)" (V6)', () => {
+  assert.deepEqual(L.testView({ name: 'old', classes: ['Pen'] }), { rows: [], warn: [], none: 'No test set (trained before V6).' });
+  assert.match(L.testView({ classes: ['Pen'], test_info: { error: 'RuntimeError: boom' } }).none, /^Could not be computed \(RuntimeError: boom\)/);
+  const m = { classes: ['Pen', 'Mouse', 'Cup'], metrics: { recall_mask: 0.9 },
+    threshold_info: { classes: { Pen: { recall: 0.98 }, Mouse: { recall: 0.9 } } },
+    test_info: { images: 70, classes: {
+      Pen: { basis: 'separate_session', status: 'ok', threshold: 0.45, instances: 50, found: 47, missed: 3, false: 1, precision: 0.979, recall: 0.94 },
+      Mouse: { basis: 'time_block', status: 'ok', threshold: 0.35, instances: 20, found: 12, missed: 8, false: 0, precision: 1, recall: 0.6 },
+      Cup: { basis: 'too_few', status: 'too_few' } } } };
+  const v = L.testView(m);
+  assert.equal(v.none, '');
+  assert.deepEqual(v.rows.map(r => [r.cls, r.text, r.basis, r.recall, r.valRecall, r.worse]), [
+    ['Pen', 'found 47/50 · 1 false', 'separate recording', 0.94, 0.98, false],
+    ['Mouse', 'found 12/20', 'separate time block', 0.6, 0.9, true],
+    ['Cup', 'too few frames for a test set', '', null, 0.9, false]]);
+  assert.deepEqual(v.warn, ['Mouse']);
+  // no per-class validation recall (thresholds failed) -> the overall validation recall
+  const noThr = L.testView(Object.assign({}, m, { threshold_info: { error: 'x' } }));
+  assert.deepEqual(noThr.rows.map(r => r.valRecall), [0.9, 0.9, 0.9]); assert.deepEqual(noThr.warn, ['Mouse']);
+  // trained on a dataset without test frames
+  assert.equal(L.testView({ classes: ['Pen'], test_info: { images: 0, classes: { Pen: { basis: 'off', status: 'off' } } } }).none, 'No test set (turned off for this dataset).');
+  assert.equal(L.testView({ classes: ['Pen'], test_info: { images: 0, classes: { Pen: { basis: 'too_few', status: 'too_few' } } } }).none, 'No test set (too few frames).');
+});

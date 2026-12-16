@@ -23,6 +23,7 @@ class BuildReq(BaseModel):
     imgsz_hint: Optional[int] = Field(None, ge=224, le=1280)
     augmentation: Optional[dict] = None
     val_policy: Literal["val_sessions", "time_blocks"] = "val_sessions"
+    test_split: Optional[bool] = True          # held-out test frames (V6); null -> default (on)
     seed: Optional[int] = None
 
 
@@ -143,7 +144,8 @@ def register(app, cfg, jm, store: Store):
         name = req.name or "-".join(store.odir(o).name.rsplit("-", 1)[0] for o in req.object_ids)
         did = f"d{time.strftime('%Y%m%d-%H%M%S')}-{slug(name)}"
         params = {"object_ids": req.object_ids, "name": name, "dataset_id": did, "imgsz": req.imgsz or req.imgsz_hint or 480,
-                  "augmentation": req.augmentation or {}, "val_policy": req.val_policy, "seed": req.seed}
+                  "augmentation": req.augmentation or {}, "val_policy": req.val_policy,
+                  "test_split": req.test_split is not False, "seed": req.seed}
         return start("dataset", params)
 
     @app.get(P + "/datasets/{did}")

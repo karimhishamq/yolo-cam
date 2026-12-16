@@ -3,7 +3,7 @@
 (function () {
   'use strict';
   var TU = TrainUI, L = TU.L, api = TU.api, h = TU.h, S = TU.S, TC = window.TrainCharts;
-  var DEF = { name: '', imgsz: 480, epochs: 60, batch: 8, patience: 15, freeze: 10, base: 'yolo26n-seg.pt', time_hours: '', workers: 2, copy: 3, bgfrac: 0.1, flip: true, hsv: true, smin: 0.6, smax: 1.4, rot: 15, realistic: true, shadow: 0.35, libbg: true, libshare: 0.5 };
+  var DEF = { name: '', imgsz: 480, epochs: 60, batch: 8, patience: 15, freeze: 10, base: 'yolo26n-seg.pt', time_hours: '', workers: 2, copy: 3, bgfrac: 0.1, flip: true, hsv: true, smin: 0.6, smax: 1.4, rot: 15, realistic: true, shadow: 0.35, libbg: true, libshare: 0.5, testsplit: true };
   function loadSet() { try { return Object.assign({}, DEF, JSON.parse(localStorage.getItem('yc_settings') || '{}')); } catch (e) { return Object.assign({}, DEF); } }
   function saveSet(s) { try { localStorage.setItem('yc_settings', JSON.stringify(s)); } catch (e) { /* ignore */ } }
   var STATE_PILL = { queued: 'info', preparing: 'info', training: 'info', exporting: 'info', done: 'ok', failed: 'bad', cancelled: 'warn', interrupted: 'warn' };
@@ -110,7 +110,7 @@
       var allVal = os.every(function (o) { var v = L.valSession(o); return v && (v.accepted || 0) + (v.auto || 0) > 0; });
       startBtn.disabled = true;
       try {
-        var j = await api.build({ object_ids: os.map(function (o) { return o.id; }), name: String(set.name).trim().slice(0, 60), imgsz_hint: +set.imgsz, augmentation: augOf(set), val_policy: allVal ? 'val_sessions' : 'time_blocks' });
+        var j = await api.build({ object_ids: os.map(function (o) { return o.id; }), name: String(set.name).trim().slice(0, 60), imgsz_hint: +set.imgsz, augmentation: augOf(set), val_policy: allVal ? 'val_sessions' : 'time_blocks', test_split: set.testsplit !== false });
         S.pending = { buildJobId: j.id, set: Object.assign({}, set), force: false }; S.active = j; TU.persist(); TU.go('train');
       } catch (e) { err.show(e); startBtn.disabled = false; }
     }
@@ -127,7 +127,8 @@
       field('smin', 'Scale min', 'number', { min: '0.2', max: '1', step: '0.1' }), field('smax', 'Scale max', 'number', { min: '1', max: '3', step: '0.1' }), field('rot', 'Rotate (deg)', 'number', { min: '0', max: '90' }),
       field('flip', 'Flips', 'checkbox'), field('hsv', 'Colour jitter', 'checkbox'),
       field('realistic', 'Realistic pasting', 'checkbox'), field('shadow', 'Shadow probability', 'number', { min: '0', max: '1', step: '0.05' }),
-      field('libbg', 'Library backgrounds', 'checkbox'), field('libshare', 'Library share', 'number', { min: '0', max: '1', step: '0.05' })));
+      field('libbg', 'Library backgrounds', 'checkbox'), field('libshare', 'Library share', 'number', { min: '0', max: '1', step: '0.05' }),
+      field('testsplit', 'Held-out test set', 'checkbox')));
     TU.put(prof, advBox);
     if (!set.name) { set.__auto = true; } nameDefault();
     fld.name && fld.name.addEventListener('input', function () { set.__auto = false; });
@@ -156,7 +157,7 @@
     });
     async function launch(res) {
       bar.set(100, 'dataset ready'); var pend = S.pending || {}, set = pend.set || loadSet();
-      txt.textContent = 'Dataset ready (' + res.train_images + ' train / ' + res.val_images + ' validation images' + (res.library_photos_used ? ', ' + res.library_photos_used + ' library photos' : '') + '). Starting training…';
+      txt.textContent = 'Dataset ready (' + res.train_images + ' train / ' + res.val_images + ' validation' + (res.test_images ? ' / ' + res.test_images + ' test' : '') + ' images' + (res.library_photos_used ? ', ' + res.library_photos_used + ' library photos' : '') + '). Starting training…';
       try {
         var tj = await api.startTrain({ type: 'train', dataset_id: res.dataset_id, name: String(set.name).slice(0, 60), imgsz: +set.imgsz, epochs: +set.epochs, batch: +set.batch, freeze: +set.freeze, patience: +set.patience, time_hours: set.time_hours === '' || set.time_hours == null ? null : +set.time_hours, workers: +set.workers, base: set.base, force: !!pend.force });
         S.pending = null; S.jobId = tj.id; S.active = tj; TU.persist(); TU.go('train');
@@ -348,6 +349,13 @@
           h('p', { class: 'small muted', text: 'Each object gets its own confidence threshold (best balance of precision and recall on the validation images). Detectors use it automatically; their Conf slider shifts all thresholds together.' }));
         if (tv.note) TU.put(card, h('p', { class: 'small', id: 'thrNote', style: { color: '#8a5a00' }, text: 'Note: ' + tv.note + '.' }));
       }
+      var te = L.testView(m);
+      TU.put(card, h('h3', { text: 'Test (held-out frames)' }));
+      if (te.none) TU.put(card, h('p', { class: 'small muted', id: 'testNone', text: te.none }));
+      else TU.put(card, h('table', { class: 't', id: 'testTbl' }, h('thead', null, h('tr', null, ['Class', 'Result', 'Precision', 'Recall', 'Validation recall', 'Test frames from'].map(function (x) { return h('th', { text: x }); }))),
+        h('tbody', null, te.rows.map(function (r) { return h('tr', null, h('td', { text: r.cls }), h('td', { text: r.text }), h('td', { text: f2(r.precision, 2) }), h('td', null, h('b', { text: f2(r.recall, 2) })), h('td', { text: f2(r.valRecall, 2) }), h('td', { class: 'small', text: r.basis })); }))),
+        h('p', { class: 'small muted', text: 'Real frames the model never saw in training, epoch selection or thresholds, checked once at each object\'s threshold.' }));
+      if (te.warn.length) TU.put(card, h('p', { class: 'small', id: 'testWarn', style: { color: '#a3200f' }, text: te.warn.join(', ') + ': much worse than validation — the model may have learned the recordings, not the object.' }));
       return card;
     }
     (async function () {

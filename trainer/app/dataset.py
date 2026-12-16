@@ -4,6 +4,9 @@
 /data/datasets/<id>/images/{train,val}/*.jpg
 /data/datasets/<id>/labels/{train,val}/*.txt   one line per instance: "cls x1 y1 x2 y2 x3 y3 ..." normalized 0-1, >=3 points
 Images without label text (empty .txt or missing) are background-only samples.
+Optional (V6): images/test + labels/test = held-out test frames (app.dsbuild test_split). NOT in data.yaml - Ultralytics
+never reads them; only the worker's final test evaluation does. Checked like the other splits when the folder exists;
+counts then also carry test_images / test_background and per_class[...]["test"].
 """
 from pathlib import Path
 
@@ -61,13 +64,19 @@ def validate_dataset(ds: Path) -> dict:
     rep["names"] = [names[i] for i in range(len(names))]
     per = {n: {"train": 0, "val": 0} for n in rep["names"]}
     counts = {"train_images": 0, "val_images": 0, "train_background": 0, "val_background": 0, "per_class": per}
-    for split in ("train", "val"):
+    splits = ("train", "val")
+    if (ds / "images" / "test").is_dir():
+        splits += ("test",)
+        counts.update({"test_images": 0, "test_background": 0})
+        for c in per.values():
+            c["test"] = 0
+    for split in splits:
         idir, ldir = ds / "images" / split, ds / "labels" / split
         if not idir.is_dir():
             err(f"images/{split} missing")
             continue
         imgs = sorted(p for p in idir.iterdir() if p.suffix.lower() in IMG_EXT)
-        if not imgs:
+        if not imgs and split != "test":
             err(f"images/{split} has no images")
         counts[f"{split}_images"] = len(imgs)
         for img in imgs:
@@ -118,5 +127,5 @@ def list_datasets(cfg) -> list:
             if (d / "data.yaml").exists():
                 b = read_json(d / "build.json") or {}
                 out.append({"id": d.name, "name": b.get("name"), "created": b.get("created"), "classes": b.get("classes"),
-                            "train_images": b.get("train_images"), "val_images": b.get("val_images")})
+                            "train_images": b.get("train_images"), "val_images": b.get("val_images"), "test_images": b.get("test_images")})
     return out
